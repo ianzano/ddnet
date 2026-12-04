@@ -132,6 +132,10 @@ void CPlayerMapping::CPlayerMap::InitPlayer(CSixupCfg SixupCfg)
 	if(PlayerMappingRequired)
 	{
 		m_NumReserved = 2;
+		//<schnupp>
+		if(m_pPlayerMapping->GameServer()->DiscordChatEnabled())
+			++m_NumReserved;
+		//</schnupp>
 		m_pMap[m_pPlayerMapping->Server()->GetMaxClients(m_ClientId) - 1] = -1; // player with empty name to say chat msgs
 		m_pMap[m_pPlayerMapping->SeeOthersId(m_ClientId)] = -1; // see others in spec menu
 		m_TotalOverhang = 0;

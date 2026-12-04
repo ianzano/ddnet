@@ -66,6 +66,9 @@ class CServer : public IServer
 	class CConfig *m_pConfig;
 	class IConsole *m_pConsole;
 	IEngineHttp *m_pHttp;
+	//<schnupp>
+	std::unique_ptr<class CDiscordChatBridge> m_pDiscordChatBridge;
+	//</schnupp>
 	class IStorage *m_pStorage;
 	class IEngineAntibot *m_pAntibot;
 	class IRegister *m_pRegister;

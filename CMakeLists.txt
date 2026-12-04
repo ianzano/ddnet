@@ -3237,6 +3237,12 @@ if(SERVER)
       ${DEPS}
       ${SERVER_SRC}
   )
+  #<schnupp>
+  target_sources(game-server-without-main PRIVATE
+    src/schnupp/game/server/discord_chat_bridge.cpp
+    src/schnupp/game/server/discord_chat_bridge.h
+  )
+  #</schnupp>
   # tidy-alphabetical-start
   add_dependencies(game-server-without-main generate_content_types)
   add_dependencies(game-server-without-main generate_protocol)

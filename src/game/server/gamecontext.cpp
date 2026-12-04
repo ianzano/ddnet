@@ -45,6 +45,10 @@
 #include <game/mapitems.h>
 #include <game/version.h>
 
+//<schnupp>
+#include <schnupp/game/server/discord_chat_bridge.h>
+//</schnupp>
+
 #include <memory>
 #include <vector>
 
@@ -666,8 +670,20 @@ void CGameContext::CallVote(int ClientId, const char *pDesc, const char *pCmd, c
 	Server()->SendPackMsg(&Msg, MSGFLAG_VITAL, ClientId);
 }
 
+//<schnupp>
+bool CGameContext::DiscordChatEnabled() const
+{
+	return m_pDiscordChatBridge && m_pDiscordChatBridge->ReceiveEnabled();
+}
+//</schnupp>
+
 void CGameContext::SendChatTarget(int To, const char *pText, int VersionFlags) const
 {
+	//<schnupp>
+	if(To == -1 && m_pDiscordChatBridge)
+		m_pDiscordChatBridge->SendNotice(pText);
+	//</schnupp>
+
 	CNetMsg_Sv_Chat Msg;
 	Msg.m_Team = 0;
 	Msg.m_ClientId = -1;
@@ -726,6 +742,18 @@ void CGameContext::SendChat(int ChatterClientId, int Team, const char *pText, in
 
 	if(Team == TEAM_ALL)
 	{
+		//<schnupp>
+		if(m_pDiscordChatBridge)
+		{
+			if(ChatterClientId < 0)
+				m_pDiscordChatBridge->SendNotice(aText);
+			else
+			{
+				const CPlayer *pPlayer = m_apPlayers[ChatterClientId];
+				m_pDiscordChatBridge->Send(Server()->ClientName(ChatterClientId), aText, pPlayer ? pPlayer->TeeInfos().m_aSkinName : "");
+			}
+		}
+		//</schnupp>
 		CNetMsg_Sv_Chat Msg;
 		Msg.m_Team = 0;
 		Msg.m_ClientId = ChatterClientId;
@@ -1214,6 +1242,36 @@ void CGameContext::OnPreTickTeehistorian()
 
 void CGameContext::OnTick()
 {
+	//<schnupp>
+	if(DiscordChatEnabled())
+	{
+		CDiscordChatBridge::CIncomingMessage Message;
+		for(int i = 0; i < 4 && m_pDiscordChatBridge->TakeIncoming(Message); ++i)
+		{
+			char aCensored[MAX_CHAT_LENGTH];
+			CensorMessage(aCensored, Message.m_Text.c_str(), sizeof(aCensored));
+			Message.m_Text = aCensored;
+			char aLine[MAX_CHAT_LENGTH];
+			str_format(aLine, sizeof(aLine), "%s: %s", Message.m_Name.c_str(), aCensored);
+			log_info("chat", "[Discord] %s", aLine);
+			if(g_Config.m_SvDemoChat)
+			{
+				const CNetMsg_Sv_Chat Msg = {0, -1, aLine};
+				Server()->SendPackMsg(&Msg, MSGFLAG_NOSEND, SERVER_DEMO_CLIENT);
+			}
+			for(int ClientId = 0; ClientId < Server()->MaxClients(); ++ClientId)
+			{
+				if(m_apPlayers[ClientId] && m_apPlayers[ClientId]->m_SentSnaps > 0 && !m_apPlayers[ClientId]->m_DND)
+					m_pDiscordChatBridge->QueueIncomingChat(ClientId, Message);
+			}
+		}
+		for(int ClientId = 0; ClientId < Server()->MaxClients(); ++ClientId)
+		{
+			if(m_apPlayers[ClientId])
+				m_pDiscordChatBridge->TickChatSlot(*Server(), ClientId, m_apPlayers[ClientId]->m_DND);
+		}
+	}
+	//</schnupp>
 	if(m_TeeHistorianActive)
 	{
 		int Error = aio_error(m_pTeeHistorianFile);
@@ -1828,6 +1886,10 @@ bool CGameContext::OnClientDataPersist(int ClientId, void *pData)
 
 void CGameContext::OnClientConnected(int ClientId, void *pData)
 {
+	//<schnupp>
+	if(m_pDiscordChatBridge)
+		m_pDiscordChatBridge->ResetChatSlot(ClientId);
+	//</schnupp>
 	CPersistentClientData *pPersistentData = (CPersistentClientData *)pData;
 	bool Spec = false;
 	bool Afk = true;
@@ -4146,6 +4208,10 @@ void CGameContext::OnInit(const void *pPersistentData)
 	const CPersistentData *pPersistent = (const CPersistentData *)pPersistentData;
 
 	m_pServer = Kernel()->RequestInterface<IServer>();
+	//<schnupp>
+	m_pDiscordChatBridge = Kernel()->RequestInterface<CDiscordChatBridge>();
+	m_pDiscordChatBridge->ResetChatSlots();
+	//</schnupp>
 	m_pConfigManager = Kernel()->RequestInterface<IConfigManager>();
 	m_pConfig = m_pConfigManager->Values();
 	m_pConsole = Kernel()->RequestInterface<IConsole>();
@@ -4688,6 +4754,10 @@ void CGameContext::OnSnap(int ClientId, bool GlobalSnap, bool RecordingDemo)
 
 	if(ClientId > -1)
 		m_apPlayers[ClientId]->FakeSnap();
+	//<schnupp>
+	if(ClientId >= 0 && m_pDiscordChatBridge)
+		m_pDiscordChatBridge->SnapChatSlot(*Server(), ClientId);
+	//</schnupp>
 
 	m_World.Snap(ClientId);
 

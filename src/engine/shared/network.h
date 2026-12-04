@@ -341,6 +341,9 @@ public:
 
 	int AckSequence() const { return m_Ack; }
 	int SeqSequence() const { return m_Sequence; }
+	//<schnupp>
+	int PeerAckSequence() const { return m_PeerAck; }
+	//</schnupp>
 	int SecurityToken() const { return m_SecurityToken; }
 	CStaticRingBuffer<CNetChunkResend, NET_CONN_BUFFERSIZE> *ResendBuffer() { return &m_Buffer; }
 
@@ -520,6 +523,10 @@ public:
 	CNetBan *NetBan() const { return m_pNetBan; }
 	int NetType() const { return net_socket_type(m_Socket); }
 	int MaxClients() const { return m_MaxClients; }
+	//<schnupp>
+	int ClientSendSequence(int ClientId) const { return m_aSlots[ClientId].m_Connection.SeqSequence(); }
+	int ClientPeerAck(int ClientId) const { return m_aSlots[ClientId].m_Connection.PeerAckSequence(); }
+	//</schnupp>
 
 	void SendTokenSixup(NETADDR &Addr, SECURITY_TOKEN Token);
 

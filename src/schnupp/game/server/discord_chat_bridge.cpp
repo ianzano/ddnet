@@ -1,0 +1,610 @@
+#include "discord_chat_bridge.h"
+
+#include <base/log.h>
+#include <base/str.h>
+
+#include <engine/http.h>
+#include <engine/server.h>
+#include <engine/shared/config.h>
+#include <engine/shared/json.h>
+#include <engine/shared/jsonwriter.h>
+#include <engine/shared/network.h>
+#include <engine/shared/protocol.h>
+
+#include <game/gamecore.h>
+
+#include <curl/curl.h>
+
+#include <algorithm>
+#include <charconv>
+#include <chrono>
+#include <cmath>
+#include <memory>
+#include <string_view>
+#include <utility>
+
+namespace
+{
+using namespace std::chrono_literals;
+using TClock = std::chrono::steady_clock;
+using TJson = std::unique_ptr<json_value, decltype(&json_value_free)>;
+
+constexpr std::string_view WEBHOOK_PREFIX = "https://discord.com/api/webhooks/";
+constexpr size_t MAX_QUEUE_SIZE = 128;
+constexpr size_t MAX_RESPONSE_SIZE = 4 * 1024 * 1024;
+constexpr auto POLL_INTERVAL = 2s;
+
+bool IsDiscordId(std::string_view Value)
+{
+	uint64_t Id = 0;
+	if(Value.empty())
+		return false;
+	const auto [pEnd, Error] = std::from_chars(Value.data(), Value.data() + Value.size(), Id);
+	return Error == std::errc{} && pEnd == Value.data() + Value.size() && Id > 0;
+}
+
+bool IsNewerId(std::string_view Id, std::string_view Cursor)
+{
+	return IsDiscordId(Id) && (Id.size() > Cursor.size() || (Id.size() == Cursor.size() && Id > Cursor));
+}
+
+bool IsToken(std::string_view Value, std::string_view ExtraCharacters)
+{
+	return !Value.empty() && std::all_of(Value.begin(), Value.end(), [ExtraCharacters](char c) {
+		return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || ExtraCharacters.find(c) != std::string_view::npos;
+	});
+}
+
+const char *StringField(const json_value *pObject, const char *pKey)
+{
+	const json_value *pValue = json_object_get(pObject, pKey);
+	return pValue->type == json_string ? json_string_get(pValue) : "";
+}
+
+size_t WriteResponse(char *pData, size_t Size, size_t Count, void *pUser)
+{
+	auto &Body = *static_cast<std::string *>(pUser);
+	const size_t Bytes = Size * Count;
+	if(Bytes > MAX_RESPONSE_SIZE - Body.size())
+		return 0;
+	Body.append(pData, Bytes);
+	return Bytes;
+}
+
+struct CResponse
+{
+	CURLcode m_Error = CURLE_OK;
+	long m_Status = 0;
+	std::string m_Body;
+
+	bool Ok() const { return m_Error == CURLE_OK && m_Status >= 200 && m_Status < 300; }
+	bool Rejected() const { return m_Status == 401 || m_Status == 403 || m_Status == 404; }
+	TJson Json() const { return {JsonParse(m_Body.data(), m_Body.size()), json_value_free}; }
+};
+
+CResponse Request(CURL *pCurl, const std::string &Url, const char *pHeader, const std::string *pPayload = nullptr)
+{
+	CResponse Response;
+	// Use a private handle so DDNet's HTTP debug logging cannot expose credentials.
+	std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> pHeaders(curl_slist_append(nullptr, pHeader), curl_slist_free_all);
+	if(!pHeaders)
+	{
+		Response.m_Error = CURLE_OUT_OF_MEMORY;
+		return Response;
+	}
+
+	curl_easy_setopt(pCurl, CURLOPT_URL, Url.c_str());
+	curl_easy_setopt(pCurl, CURLOPT_HTTPHEADER, pHeaders.get());
+	curl_easy_setopt(pCurl, CURLOPT_USERAGENT, "DiscordBot (https://ddnet.org, 1.0)");
+	curl_easy_setopt(pCurl, CURLOPT_NOSIGNAL, 1L);
+	curl_easy_setopt(pCurl, CURLOPT_CONNECTTIMEOUT_MS, 2000L);
+	curl_easy_setopt(pCurl, CURLOPT_TIMEOUT_MS, 4000L);
+	curl_easy_setopt(pCurl, CURLOPT_ACCEPT_ENCODING, "");
+	curl_easy_setopt(pCurl, CURLOPT_WRITEFUNCTION, WriteResponse);
+	curl_easy_setopt(pCurl, CURLOPT_WRITEDATA, &Response.m_Body);
+	if(pPayload)
+	{
+		curl_easy_setopt(pCurl, CURLOPT_POSTFIELDS, pPayload->c_str());
+		curl_easy_setopt(pCurl, CURLOPT_POSTFIELDSIZE, static_cast<long>(pPayload->size()));
+	}
+	Response.m_Error = curl_easy_perform(pCurl);
+	curl_easy_getinfo(pCurl, CURLINFO_RESPONSE_CODE, &Response.m_Status);
+	curl_easy_reset(pCurl);
+	return Response;
+}
+
+TClock::duration RetryDelay(const CResponse &Response, const char *pOperation)
+{
+	if(Response.m_Status == 429)
+	{
+		const TJson pJson = Response.Json();
+		if(pJson)
+		{
+			const json_value *pDelay = json_object_get(pJson.get(), "retry_after");
+			const double Seconds = pDelay->type == json_double ? pDelay->u.dbl : (pDelay->type == json_integer ? pDelay->u.integer : 0);
+			if(std::isfinite(Seconds) && Seconds > 0 && Seconds < 365 * 24 * 60 * 60)
+				return std::chrono::ceil<std::chrono::milliseconds>(std::chrono::duration<double>(Seconds));
+		}
+	}
+	log_warn("discord", "%s failed (HTTP %ld, curl %d)", pOperation, Response.m_Status, static_cast<int>(Response.m_Error));
+	return 10s;
+}
+
+std::string WebhookPayload(const char *pName, const char *pText, const std::string &AvatarUrl, bool Notice)
+{
+	CJsonStringWriter Writer;
+	Writer.BeginObject();
+	if(*pName)
+	{
+		Writer.WriteAttribute("username");
+		Writer.WriteStrValue(pName);
+	}
+	if(!AvatarUrl.empty())
+	{
+		Writer.WriteAttribute("avatar_url");
+		Writer.WriteStrValue(AvatarUrl.c_str());
+	}
+	Writer.WriteAttribute("content");
+	if(Notice)
+	{
+		std::string Italic("*");
+		for(const char c : std::string_view(pText))
+		{
+			if(std::string_view("\\*_`~|").find(c) != std::string_view::npos)
+				Italic += '\\';
+			Italic += c == '\n' || c == '\r' ? ' ' : c;
+		}
+		Italic += '*';
+		Writer.WriteStrValue(Italic.c_str());
+	}
+	else
+		Writer.WriteStrValue(pText);
+	Writer.WriteAttribute("allowed_mentions");
+	Writer.BeginObject();
+	Writer.WriteAttribute("parse");
+	Writer.BeginArray();
+	Writer.EndArray();
+	Writer.EndObject();
+	Writer.EndObject();
+	return Writer.GetOutputString();
+}
+
+CDiscordChatBridge::CIncomingMessage FormatIncoming(const json_value *pMessage, bool &WarnedMissingContent)
+{
+	const json_value *pAuthor = json_object_get(pMessage, "author");
+	const json_value *pType = json_object_get(pMessage, "type");
+	const json_value *pBot = json_object_get(pAuthor, "bot");
+	const int Type = pType->type == json_integer ? json_int_get(pType) : -1;
+	if((Type != 0 && Type != 19) || pAuthor->type != json_object ||
+		(pBot->type == json_boolean && json_boolean_get(pBot)) || *StringField(pMessage, "webhook_id"))
+		return {};
+
+	const char *pName = StringField(json_object_get(pMessage, "member"), "nick");
+	if(!*pName)
+		pName = StringField(pAuthor, "global_name");
+	if(!*pName)
+		pName = StringField(pAuthor, "username");
+	const char *pContent = StringField(pMessage, "content");
+	if(!*pContent && !WarnedMissingContent &&
+		json_array_length(json_object_get(pMessage, "attachments")) == 0 &&
+		json_array_length(json_object_get(pMessage, "embeds")) == 0 &&
+		json_array_length(json_object_get(pMessage, "sticker_items")) == 0 &&
+		json_object_get(pMessage, "poll")->type != json_object)
+	{
+		log_warn("discord", "Discord returned a message with no readable text. Check that the bot has Message Content Intent enabled in the Discord Developer Portal");
+		WarnedMissingContent = true;
+	}
+	if(!*pName || !*str_utf8_skip_whitespaces(pContent))
+		return {};
+
+	char aName[MAX_NAME_LENGTH];
+	char aLine[MAX_CHAT_LENGTH];
+	str_copy(aName, pName);
+	str_sanitize_cc(aName);
+	str_utf8_trim_right(aName);
+	str_copy(aLine, pContent);
+	str_sanitize_cc(aLine);
+	str_utf8_trim_right(aLine);
+	if(!*str_utf8_skip_whitespaces(aName))
+		str_copy(aName, "Discord");
+	return {aName, aLine};
+}
+} // namespace
+
+CDiscordChatBridge::~CDiscordChatBridge()
+{
+	Shutdown();
+}
+
+template<std::string CDiscordChatBridge::*Setting>
+void CDiscordChatBridge::ConSetStartupSetting(IConsole::IResult *pResult, void *pUserData)
+{
+	auto *pBridge = static_cast<CDiscordChatBridge *>(pUserData);
+	if(pBridge->m_Started)
+	{
+		log_info("discord", "Change this setting in autoexec_server.cfg and restart the server");
+		return;
+	}
+	pBridge->*Setting = pResult->GetString(0);
+}
+
+void CDiscordChatBridge::RegisterCommands(IConsole *pConsole)
+{
+	constexpr int Flags = CFGFLAG_SERVER | CFGFLAG_NONTEEHISTORIC;
+	pConsole->Register("schnupp_discord_webhook_url", "s[url]", Flags, ConSetStartupSetting<&CDiscordChatBridge::m_WebhookUrl>, this, "Discord incoming webhook URL for outgoing chat (startup only)");
+	pConsole->Register("schnupp_discord_server_name", "s[name]", Flags, ConSetStartupSetting<&CDiscordChatBridge::m_ServerNoticeName>, this, "Discord display name for server notices, or empty to use the webhook name (startup only)");
+	pConsole->Register("schnupp_discord_avatar_base_url", "s[url]", Flags, ConSetStartupSetting<&CDiscordChatBridge::m_AvatarBaseUrl>, this, "Override the public HTTPS directory for skin avatars, or set empty to use the webhook avatar (startup only)");
+	pConsole->Register("schnupp_discord_bot_token", "s[token]", Flags, ConSetStartupSetting<&CDiscordChatBridge::m_BotToken>, this, "Discord bot token for incoming chat (startup only)");
+	pConsole->Register("schnupp_discord_channel_id", "s[id]", Flags, ConSetStartupSetting<&CDiscordChatBridge::m_ChannelId>, this, "Override the Discord text channel for incoming chat (defaults to the webhook channel)");
+}
+
+void CDiscordChatBridge::Start()
+{
+	m_Started = true;
+	if(!m_AvatarBaseUrl.empty())
+	{
+		constexpr std::string_view Scheme = "https://";
+		if(!m_AvatarBaseUrl.starts_with(Scheme) || m_AvatarBaseUrl.size() == Scheme.size() ||
+			m_AvatarBaseUrl[Scheme.size()] == '/' || m_AvatarBaseUrl.find_first_of("?#@\\ \t\r\n") != std::string::npos)
+		{
+			log_warn("discord", "schnupp_discord_avatar_base_url must be a public HTTPS directory URL");
+			m_AvatarBaseUrl.clear();
+		}
+		else if(!m_AvatarBaseUrl.ends_with('/'))
+			m_AvatarBaseUrl += '/';
+	}
+
+	if(!m_WebhookUrl.empty())
+	{
+		const std::string_view Url(m_WebhookUrl);
+		const size_t Separator = Url.find('/', WEBHOOK_PREFIX.size());
+		if(Url.starts_with(WEBHOOK_PREFIX) && Separator != std::string_view::npos &&
+			IsDiscordId(Url.substr(WEBHOOK_PREFIX.size(), Separator - WEBHOOK_PREFIX.size())) &&
+			IsToken(Url.substr(Separator + 1), "_-"))
+		{
+			m_SendEnabled = true;
+		}
+		else
+			log_warn("discord", "schnupp_discord_webhook_url must be a Discord incoming webhook URL");
+	}
+
+	m_ReceiveEnabled = IsToken(m_BotToken, "._-") && (m_ChannelId.empty() ? m_SendEnabled : IsDiscordId(m_ChannelId));
+	if(!m_ReceiveEnabled && (m_SendEnabled || !m_BotToken.empty() || !m_ChannelId.empty()))
+	{
+		log_info("discord", "Incoming chat is disabled. Set schnupp_discord_bot_token and use a valid webhook URL or schnupp_discord_channel_id");
+	}
+
+	if(m_SendEnabled || m_ReceiveEnabled)
+	{
+		log_info("discord", "Chat bridge enabled (outgoing: %s, incoming: %s)", m_SendEnabled ? "yes" : "no", m_ReceiveEnabled ? "yes" : "no");
+		m_Worker = std::thread(&CDiscordChatBridge::Run, this);
+	}
+}
+
+void CDiscordChatBridge::Shutdown()
+{
+	if(m_Worker.joinable())
+	{
+		{
+			std::lock_guard Lock(m_Mutex);
+			m_Stop = true;
+		}
+		m_Wakeup.notify_one();
+		m_Worker.join();
+	}
+}
+
+void CDiscordChatBridge::Send(const char *pName, const char *pText, const char *pSkin)
+{
+	QueueMessage(pName, pText, pSkin);
+}
+
+void CDiscordChatBridge::SendNotice(const char *pText)
+{
+	QueueMessage(m_ServerNoticeName.c_str(), pText, nullptr);
+}
+
+void CDiscordChatBridge::QueueMessage(const char *pName, const char *pText, const char *pSkin)
+{
+	std::lock_guard Lock(m_Mutex);
+	if(!m_SendEnabled || m_Outbound.size() >= MAX_QUEUE_SIZE || !*pText || !str_utf8_check(pName) || !str_utf8_check(pText))
+		return;
+
+	std::string AvatarUrl;
+	if(pSkin && !m_AvatarBaseUrl.empty() && str_valid_filename(pSkin) && str_utf8_check(pSkin))
+	{
+		char aEscaped[3 * MAX_SKIN_LENGTH + 1];
+		EscapeUrl(aEscaped, pSkin);
+		AvatarUrl = m_AvatarBaseUrl + aEscaped + ".png";
+	}
+	const bool Notice = pSkin == nullptr;
+	m_Outbound.push_back({
+		WebhookPayload(pName, pText, AvatarUrl, Notice),
+		Notice && *pName ? WebhookPayload("", pText, AvatarUrl, true) : std::string{},
+	});
+	m_Wakeup.notify_one();
+}
+
+bool CDiscordChatBridge::TakeIncoming(CIncomingMessage &Message)
+{
+	std::lock_guard Lock(m_Mutex);
+	if(m_Inbound.empty())
+		return false;
+	Message = std::move(m_Inbound.front());
+	m_Inbound.pop_front();
+	return true;
+}
+
+void CDiscordChatBridge::ResetChatSlots()
+{
+	m_aChatSlots.fill({});
+}
+
+void CDiscordChatBridge::ResetChatSlot(int ClientId)
+{
+	m_aChatSlots[ClientId] = {};
+}
+
+void CDiscordChatBridge::QueueIncomingChat(int ClientId, const CIncomingMessage &Message)
+{
+	auto &Queue = m_aChatSlots[ClientId].m_Queue;
+	if(Queue.size() < MAX_QUEUE_SIZE)
+		Queue.push_back(Message);
+}
+
+void CDiscordChatBridge::SnapChatSlot(IServer &Server, int ClientId)
+{
+	auto &Slot = m_aChatSlots[ClientId];
+	if(Slot.m_Id < 0 || Server.IsSixup(ClientId) ||
+		(Server.ClientSupportsServerMaxClients(ClientId) && !Server.ClientSlotEmpty(Slot.m_Id)))
+		return;
+
+	CNetObj_ClientInfo Info = {};
+	StrToInts(Info.m_aName, std::size(Info.m_aName), Slot.m_Name.c_str());
+	StrToInts(Info.m_aSkin, std::size(Info.m_aSkin), "default");
+	Info.m_Country = -1;
+	if(Server.SnapNewItem(Slot.m_Id, Info) && Slot.m_FirstSnapshot < 0)
+		Slot.m_FirstSnapshot = Server.Tick();
+}
+
+void CDiscordChatBridge::TickChatSlot(IServer &Server, int ClientId, bool Muted)
+{
+	auto &Slot = m_aChatSlots[ClientId];
+	if(Muted)
+		Slot.m_Queue.clear();
+	IServer::CClientInfo ClientInfo;
+	if(Slot.m_Queue.empty() || !Server.GetClientInfo(ClientId, &ClientInfo))
+		return;
+
+	// A retransmitted chat packet must still resolve to the original sender name.
+	if(Slot.m_ChatSequence >= 0 && !CNetBase::IsSeqInBackroom(Slot.m_ChatSequence, ClientInfo.m_PeerAck))
+		return;
+	Slot.m_ChatSequence = -1;
+
+	const auto &Message = Slot.m_Queue.front();
+	const bool Sixup = Server.IsSixup(ClientId);
+	int Id = Server.GetMaxClients(ClientId) - 3;
+	if(Server.ClientSupportsServerMaxClients(ClientId))
+	{
+		Id = Slot.m_Id >= 0 ? Slot.m_Id : Server.GetMaxClients(ClientId) - 1;
+		if(!Server.ClientSlotEmpty(Id))
+		{
+			Id = Server.GetMaxClients(ClientId) - 1;
+			while(Id >= 0 && !Server.ClientSlotEmpty(Id))
+				--Id;
+		}
+	}
+
+	constexpr int Flags = MSGFLAG_VITAL | MSGFLAG_NORECORD;
+	if(Id < 0)
+	{
+		const std::string Text = Message.m_Name + ": " + Message.m_Text;
+		const CNetMsg_Sv_Chat Msg = {0, -1, Text.c_str()};
+		Server.SendPackMsgOne(&Msg, Flags, ClientId);
+		Slot.m_Queue.pop_front();
+		return;
+	}
+
+	if(Slot.m_Id != Id || Slot.m_Name != Message.m_Name)
+	{
+		if(Sixup)
+		{
+			if(Slot.m_Id >= 0)
+			{
+				const protocol7::CNetMsg_Sv_ClientDrop Drop = {Slot.m_Id, "", 1};
+				Server.SendPackMsgOne(&Drop, Flags, ClientId);
+			}
+			protocol7::CNetMsg_Sv_ClientInfo Info = {};
+			Info.m_ClientId = Id;
+			Info.m_Team = TEAM_BLUE;
+			Info.m_pName = Message.m_Name.c_str();
+			Info.m_pClan = "";
+			Info.m_Country = -1;
+			Info.m_Silent = 1;
+			for(auto &pPart : Info.m_apSkinPartNames)
+				pPart = "standard";
+			Server.SendPackMsgOne(&Info, Flags, ClientId);
+			Server.GetClientInfo(ClientId, &ClientInfo);
+			Slot.m_InfoSequence = ClientInfo.m_SendSequence;
+		}
+		Slot.m_Id = Id;
+		Slot.m_Name = Message.m_Name;
+		Slot.m_FirstSnapshot = -1;
+	}
+
+	if(Sixup && Slot.m_InfoSequence >= 0)
+	{
+		if(!CNetBase::IsSeqInBackroom(Slot.m_InfoSequence, ClientInfo.m_PeerAck))
+			return;
+		// DDNet's 0.7 translator copies client info into the next snapshot.
+		Slot.m_FirstSnapshot = Server.Tick() + 1;
+		Slot.m_InfoSequence = -1;
+	}
+	if(Slot.m_FirstSnapshot < 0 || ClientInfo.m_LastAckedSnapshot < Slot.m_FirstSnapshot)
+		return;
+
+	if(Sixup)
+	{
+		const protocol7::CNetMsg_Sv_Chat Msg = {protocol7::CHAT_ALL, Id, -1, Message.m_Text.c_str()};
+		Server.SendPackMsgOne(&Msg, Flags, ClientId);
+	}
+	else
+	{
+		const CNetMsg_Sv_Chat Msg = {0, Id, Message.m_Text.c_str()};
+		Server.SendPackMsgOne(&Msg, Flags, ClientId);
+	}
+	Server.GetClientInfo(ClientId, &ClientInfo);
+	Slot.m_ChatSequence = ClientInfo.m_SendSequence;
+	Slot.m_Queue.pop_front();
+}
+
+void CDiscordChatBridge::Run()
+{
+	std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> pCurl(curl_easy_init(), curl_easy_cleanup);
+	if(!pCurl)
+	{
+		log_error("discord", "Failed to initialize the Discord HTTP client");
+		return;
+	}
+
+	std::string ChannelId = m_ChannelId;
+	const std::string ExecuteWebhookUrl = m_WebhookUrl + "?wait=true";
+	const std::string BotAuthorization = "Authorization: Bot " + m_BotToken;
+	auto SendAt = TClock::now();
+	auto PollAt = m_ReceiveEnabled ? TClock::now() : TClock::time_point::max();
+	bool HaveBaseline = false;
+	bool WarnedMissingContent = false;
+	std::string Cursor;
+	CWebhookPost Pending;
+	bool UseWebhookNoticeName = false;
+	while(!m_Stop)
+	{
+		{
+			std::unique_lock Lock(m_Mutex);
+			if(Pending.m_Payload.empty() && !m_Outbound.empty())
+			{
+				Pending = std::move(m_Outbound.front());
+				m_Outbound.pop_front();
+			}
+			const auto Due = Pending.m_Payload.empty() ? PollAt : std::min(PollAt, SendAt);
+			if(TClock::now() < Due)
+			{
+				const auto ShouldWake = [&] { return m_Stop || (Pending.m_Payload.empty() && !m_Outbound.empty()); };
+				if(Due == TClock::time_point::max())
+					m_Wakeup.wait(Lock, ShouldWake);
+				else
+					m_Wakeup.wait_until(Lock, Due, ShouldWake);
+				continue;
+			}
+		}
+
+		if(!m_Stop && TClock::now() >= PollAt && ChannelId.empty())
+		{
+			const CResponse Response = Request(pCurl.get(), m_WebhookUrl, "Accept: application/json");
+			const TJson pWebhook = Response.Ok() ? Response.Json() : TJson(nullptr, json_value_free);
+			const char *pId = pWebhook ? StringField(pWebhook.get(), "channel_id") : "";
+			if(IsDiscordId(pId))
+				ChannelId = pId;
+			else
+			{
+				const auto Delay = RetryDelay(Response, "Resolving the Discord webhook channel");
+				PollAt = TClock::now() + (Response.Rejected() ? 60s : Delay);
+			}
+		}
+
+		if(!m_Stop && TClock::now() >= PollAt && !ChannelId.empty())
+		{
+			std::string Url = "https://discord.com/api/v10/channels/" + ChannelId + (HaveBaseline ? "/messages?limit=100" : "/messages?limit=1");
+			if(!Cursor.empty())
+				Url += "&after=" + Cursor;
+			const CResponse Response = Request(pCurl.get(), Url, BotAuthorization.c_str());
+			if(Response.Ok())
+			{
+				PollAt = TClock::now() + POLL_INTERVAL;
+				const TJson pMessages = Response.Json();
+				if(pMessages && pMessages->type == json_array)
+				{
+					const int Count = json_array_length(pMessages.get());
+					if(HaveBaseline)
+					{
+						// Discord returns messages newest first.
+						std::lock_guard Lock(m_Mutex);
+						for(int i = Count - 1; i >= 0 && m_Inbound.size() < MAX_QUEUE_SIZE; --i)
+						{
+							const json_value *pMessage = json_array_get(pMessages.get(), i);
+							if(!IsNewerId(StringField(pMessage, "id"), Cursor))
+								continue;
+							auto Message = FormatIncoming(pMessage, WarnedMissingContent);
+							if(!Message.m_Text.empty())
+								m_Inbound.push_back(std::move(Message));
+						}
+					}
+					if(Count > 0)
+					{
+						const char *pId = StringField(json_array_get(pMessages.get(), 0), "id");
+						if(IsNewerId(pId, Cursor))
+							Cursor = pId;
+					}
+					if(!HaveBaseline)
+					{
+						log_info("discord", "Reading Discord channel %s", ChannelId.c_str());
+						if(Count == 0)
+							log_info("discord", "Discord returned no recent messages. If the channel is not empty, check the bot's Read Message History permission");
+					}
+					HaveBaseline = true;
+				}
+				else
+					log_warn("discord", "Discord returned an invalid response when reading the channel");
+			}
+			else
+			{
+				const auto Delay = RetryDelay(Response, "Reading the Discord channel");
+				if(Response.m_Status == 401)
+				{
+					log_warn("discord", "Discord rejected the bot token. Check schnupp_discord_bot_token and restart the server");
+					PollAt = TClock::time_point::max();
+				}
+				else if(Response.Rejected())
+				{
+					log_warn("discord", "Check the Discord channel ID and the bot's View Channel and Read Message History permissions");
+					PollAt = TClock::now() + 60s;
+				}
+				else
+					PollAt = TClock::now() + Delay;
+			}
+		}
+
+		if(!m_Stop && !Pending.m_Payload.empty() && TClock::now() >= SendAt)
+		{
+			const bool HasDefaultName = !Pending.m_DefaultNamePayload.empty();
+			const bool TryNoticeOverride = HasDefaultName && !UseWebhookNoticeName;
+			const std::string &Payload = HasDefaultName && !TryNoticeOverride ? Pending.m_DefaultNamePayload : Pending.m_Payload;
+			CResponse Response = Request(pCurl.get(), ExecuteWebhookUrl, "Content-Type: application/json", &Payload);
+			if(!m_Stop && TryNoticeOverride && Response.m_Status == 400)
+			{
+				Response = Request(pCurl.get(), ExecuteWebhookUrl, "Content-Type: application/json", &Pending.m_DefaultNamePayload);
+				if(Response.Ok())
+				{
+					log_info("discord", "Using the webhook name for server notices after Discord rejected the name override");
+					UseWebhookNoticeName = true;
+				}
+				else if(Response.m_Status == 429)
+				{
+					// Keep the fallback payload for this notice's rate-limit retry.
+					Pending.m_Payload = std::move(Pending.m_DefaultNamePayload);
+					Pending.m_DefaultNamePayload.clear();
+				}
+			}
+			if(!Response.Ok())
+				SendAt = TClock::now() + RetryDelay(Response, "Posting to the Discord webhook");
+			if(Response.m_Status != 429)
+				Pending = {};
+			if(Response.Rejected())
+			{
+				std::lock_guard Lock(m_Mutex);
+				m_SendEnabled = false;
+				m_Outbound.clear();
+			}
+		}
+	}
+}

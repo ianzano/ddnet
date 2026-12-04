@@ -46,6 +46,10 @@
 
 #include <game/version.h>
 
+//<schnupp>
+#include <schnupp/game/server/discord_chat_bridge.h>
+//</schnupp>
+
 #include <zlib.h>
 
 #include <algorithm>
@@ -721,6 +725,11 @@ bool CServer::GetClientInfo(int ClientId, CClientInfo *pInfo) const
 	{
 		pInfo->m_pName = m_aClients[ClientId].m_aName;
 		pInfo->m_Latency = m_aClients[ClientId].m_Latency;
+		//<schnupp>
+		pInfo->m_LastAckedSnapshot = m_aClients[ClientId].m_LastAckedSnapshot;
+		pInfo->m_SendSequence = m_NetServer.ClientSendSequence(ClientId);
+		pInfo->m_PeerAck = m_NetServer.ClientPeerAck(ClientId);
+		//</schnupp>
 		pInfo->m_GotDDNetVersion = m_aClients[ClientId].m_DDNetVersionSettled;
 		pInfo->m_DDNetVersion = m_aClients[ClientId].m_DDNetVersion >= 0 ? m_aClients[ClientId].m_DDNetVersion : VERSION_VANILLA;
 		if(m_aClients[ClientId].m_GotDDNetVersionPacket)
@@ -3464,6 +3473,9 @@ int CServer::Run()
 	Console()->Print(IConsole::OUTPUT_LEVEL_STANDARD, "server", aBuf);
 
 	Antibot()->Init();
+	//<schnupp>
+	m_pDiscordChatBridge->Start();
+	//</schnupp>
 	GameServer()->OnInit(nullptr);
 	if(ErrorShutdown())
 	{
@@ -3782,6 +3794,9 @@ int CServer::Run()
 	m_pRegister->OnShutdown();
 	m_Econ.Shutdown();
 	m_Fifo.Shutdown();
+	//<schnupp>
+	m_pDiscordChatBridge->Shutdown();
+	//</schnupp>
 	m_pHttp->Shutdown();
 	Engine()->ShutdownJobs();
 
@@ -4745,6 +4760,12 @@ void CServer::RegisterCommands()
 	m_pHttp = Kernel()->RequestInterface<IEngineHttp>();
 	m_pStorage = Kernel()->RequestInterface<IStorage>();
 	m_pAntibot = Kernel()->RequestInterface<IEngineAntibot>();
+
+	//<schnupp>
+	m_pDiscordChatBridge = std::make_unique<CDiscordChatBridge>();
+	Kernel()->RegisterInterface(m_pDiscordChatBridge.get(), false);
+	m_pDiscordChatBridge->RegisterCommands(Console());
+	//</schnupp>
 
 	// register console commands
 	Console()->Register("kick", "v[id] ?r[reason]", CFGFLAG_SERVER, ConKick, this, "Kick player with specified id for any reason");

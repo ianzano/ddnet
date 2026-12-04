@@ -114,6 +114,9 @@ private:
 class CGameContext : public IGameServer
 {
 	IServer *m_pServer;
+	//<schnupp>
+	class CDiscordChatBridge *m_pDiscordChatBridge = nullptr;
+	//</schnupp>
 	IConfigManager *m_pConfigManager;
 	CConfig *m_pConfig;
 	IConsole *m_pConsole;
@@ -312,6 +315,9 @@ public:
 	// network
 	void CallVote(int ClientId, const char *pDesc, const char *pCmd, const char *pReason, const char *pChatmsg, const char *pSixupDesc = nullptr);
 	void SendChatTarget(int To, const char *pText, int VersionFlags = FLAG_SIX | FLAG_SIXUP) const;
+	//<schnupp>
+	bool DiscordChatEnabled() const;
+	//</schnupp>
 	void SendChatTeam(int Team, const char *pText) const;
 	void SendChat(int ClientId, int Team, const char *pText, int SpamProtectionClientId = -1, int VersionFlags = FLAG_SIX | FLAG_SIXUP);
 	void SendStartWarning(int ClientId, const char *pMessage);

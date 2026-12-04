@@ -53,6 +53,11 @@ public:
 		int m_DDNetVersion;
 		const char *m_pDDNetVersionStr;
 		const CUuid *m_pConnectionId;
+		//<schnupp>
+		int m_LastAckedSnapshot;
+		int m_SendSequence;
+		int m_PeerAck;
+		//</schnupp>
 	};
 
 	int Tick() const { return m_CurrentGameTick; }
