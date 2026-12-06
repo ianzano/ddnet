@@ -15,6 +15,7 @@
 #include <bit>
 #include <chrono>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <string_view>
 #include <thread>
@@ -131,25 +132,54 @@ namespace
 
 	class CWebSocket
 	{
+		char m_aCurlError[CURL_ERROR_SIZE]{};
 		std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> m_pCurl{curl_easy_init(), curl_easy_cleanup};
 		const std::atomic<bool> &m_Stop;
+		TClock::time_point m_ConnectStarted{};
+		std::string m_Error;
 		std::string m_Buffer;
 		std::string m_Fragment;
 		bool m_Fragmented = false;
 
+		void CurlError(const char *pOperation, CURLcode Result)
+		{
+			m_Error = std::string(pOperation) + ": " + curl_easy_strerror(Result);
+			if(m_aCurlError[0])
+				m_Error += std::string(" (") + m_aCurlError + ")";
+		}
+
+		int InvalidFrame(const char *pReason)
+		{
+			m_Error = pReason;
+			return -1;
+		}
+
 		bool Send(std::string_view Data)
 		{
 			const auto Deadline = TClock::now() + 3s;
+			// Schannel in cURL 8.8 measures send timeouts from the original
+			// transfer start, including writes after CONNECT_ONLY.
+			const auto Budget = std::chrono::ceil<std::chrono::milliseconds>(Deadline - m_ConnectStarted).count();
+			curl_easy_setopt(m_pCurl.get(), CURLOPT_TIMEOUT_MS, static_cast<long>(std::min<int64_t>(Budget, std::numeric_limits<long>::max())));
 			while(!Data.empty() && !m_Stop && TClock::now() < Deadline)
 			{
 				size_t Sent = 0;
+				m_aCurlError[0] = 0;
 				const CURLcode Result = curl_easy_send(m_pCurl.get(), Data.data(), Data.size(), &Sent);
 				if(Result == CURLE_AGAIN)
 					std::this_thread::sleep_for(IO_INTERVAL);
 				else if(Result != CURLE_OK || Sent == 0)
+				{
+					if(Result != CURLE_OK)
+						CurlError("write failed", Result);
+					else
+						m_Error = "socket write made no progress";
 					return false;
+				}
 				Data.remove_prefix(Sent);
 			}
+			if(!Data.empty())
+				m_Error = "socket write deadline exceeded";
 			return Data.empty();
 		}
 
@@ -158,11 +188,18 @@ namespace
 		{
 			char aData[8192];
 			size_t Received = 0;
+			m_aCurlError[0] = 0;
 			const CURLcode Result = curl_easy_recv(m_pCurl.get(), aData, sizeof(aData), &Received);
 			if(Result == CURLE_AGAIN)
 				return 0;
 			if(Result != CURLE_OK || Received == 0)
+			{
+				if(Result != CURLE_OK)
+					CurlError("read failed", Result);
+				else
+					m_Error = "peer closed the transport without a WebSocket close frame";
 				return -1;
+			}
 			m_Buffer.append(aData, Received);
 			return 1;
 		}
@@ -170,7 +207,10 @@ namespace
 		bool SendFrame(unsigned Opcode, std::string_view Payload)
 		{
 			if(Payload.size() > 65535)
+			{
+				m_Error = "outgoing WebSocket frame too large";
 				return false;
+			}
 			std::string Frame;
 			Frame.push_back(static_cast<char>(0x80 | Opcode));
 			if(Payload.size() < 126)
@@ -193,12 +233,16 @@ namespace
 		explicit CWebSocket(const std::atomic<bool> &Stop) :
 			m_Stop(Stop) {}
 
+		const std::string &Error() const { return m_Error; }
+
 		bool Connect(std::string_view Host)
 		{
 			if(!m_pCurl)
+			{
+				m_Error = "could not initialize cURL";
 				return false;
+			}
 			const std::string Url = "https://" + std::string(Host) + "/";
-			char aError[CURL_ERROR_SIZE]{};
 			// DDNet's bundled cURL has TLS, but its WebSocket feature is disabled.
 			curl_easy_setopt(m_pCurl.get(), CURLOPT_URL, Url.c_str());
 			curl_easy_setopt(m_pCurl.get(), CURLOPT_CONNECT_ONLY, 1L);
@@ -207,12 +251,12 @@ namespace
 			curl_easy_setopt(m_pCurl.get(), CURLOPT_CONNECTTIMEOUT_MS, 4000L);
 			curl_easy_setopt(m_pCurl.get(), CURLOPT_TIMEOUT_MS, 5000L);
 			curl_easy_setopt(m_pCurl.get(), CURLOPT_NOSIGNAL, 1L);
-			curl_easy_setopt(m_pCurl.get(), CURLOPT_ERRORBUFFER, aError);
+			curl_easy_setopt(m_pCurl.get(), CURLOPT_ERRORBUFFER, m_aCurlError);
+			m_ConnectStarted = TClock::now();
 			const CURLcode Result = curl_easy_perform(m_pCurl.get());
-			curl_easy_setopt(m_pCurl.get(), CURLOPT_ERRORBUFFER, nullptr);
 			if(Result != CURLE_OK)
 			{
-				log_warn("discord", "Gateway connection failed: %s", aError[0] ? aError : curl_easy_strerror(Result));
+				CurlError("TCP/TLS connection failed", Result);
 				return false;
 			}
 			unsigned char aNonce[16];
@@ -234,15 +278,16 @@ namespace
 					const bool Valid = CheckUpgrade(std::string_view(m_Buffer).substr(0, End), UpgradeAccept(aKey));
 					m_Buffer.erase(0, End + 4);
 					if(!Valid)
-						log_warn("discord", "Discord did not accept the WebSocket upgrade");
+						m_Error = "Discord did not accept the WebSocket upgrade";
 					return Valid;
 				}
 				const int Received = Receive();
 				if(Received < 0)
-					break;
+					return false;
 				if(Received == 0)
 					std::this_thread::sleep_for(IO_INTERVAL);
 			}
+			m_Error = m_Buffer.size() > 16384 ? "WebSocket upgrade response too large" : "WebSocket upgrade response timed out";
 			return false;
 		}
 
@@ -261,7 +306,7 @@ namespace
 					const size_t Header = Length < 126 ? 2 : Length == 126 ? 4 :
 												 10;
 					if((Byte(0) & 0x70) || (Byte(1) & 0x80) || (Op >= 8 && (!Fin || Length > 125)))
-						return -1;
+						return InvalidFrame("invalid WebSocket frame header");
 					if(m_Buffer.size() >= Header)
 					{
 						if(Header > 2)
@@ -270,12 +315,12 @@ namespace
 							for(size_t i = 2; i < Header; ++i)
 							{
 								if(Length > MAX_MESSAGE_SIZE / 256)
-									return -1;
+									return InvalidFrame("WebSocket frame too large");
 								Length = (Length << 8) | Byte(i);
 							}
 						}
 						if(Length > MAX_MESSAGE_SIZE - m_Fragment.size())
-							return -1;
+							return InvalidFrame("WebSocket message too large");
 						if(m_Buffer.size() >= Header + Length)
 						{
 							const std::string_view Payload(m_Buffer.data() + Header, Length);
@@ -283,8 +328,10 @@ namespace
 							{
 								if(Length >= 2)
 									CloseCode = (Byte(Header) << 8) | Byte(Header + 1);
+								else if(Length == 1)
+									return InvalidFrame("truncated WebSocket close code");
 								SendFrame(8, Payload);
-								return -1;
+								return InvalidFrame("Discord sent a WebSocket close frame");
 							}
 							if(Op == 9)
 							{
@@ -294,7 +341,7 @@ namespace
 							else if(Op != 10)
 							{
 								if(Op != (m_Fragmented ? 0u : 1u))
-									return -1;
+									return InvalidFrame("unexpected WebSocket data opcode");
 								m_Fragment.append(Payload);
 								m_Fragmented = !Fin;
 							}
@@ -378,29 +425,42 @@ void RunDiscordGateway(const std::string &Token, bool GuildChat, const std::atom
 	auto Retry = 5s;
 	while(!Stop)
 	{
+		const auto AttemptStarted = TClock::now();
 		CWebSocket Socket(Stop);
 		int CloseCode = 0;
+		bool ResetSession = false;
+		std::string Reason;
 		if(Socket.Connect(Host))
 		{
 			auto HandshakeDeadline = TClock::now() + 15s;
 			auto HeartbeatAt = TClock::time_point::max();
 			auto HeartbeatInterval = 0ms;
-			bool AwaitingAck = false;
+			auto AckDeadline = TClock::time_point::max();
 			const auto Heartbeat = [&] {
-				AwaitingAck = true;
-				return Socket.SendText("{\"op\":1,\"d\":" + (Sequence < 0 ? "null" : std::to_string(Sequence)) + "}");
+				if(!Socket.SendText("{\"op\":1,\"d\":" + (Sequence < 0 ? "null" : std::to_string(Sequence)) + "}"))
+				{
+					Reason = "heartbeat send failed: " + Socket.Error();
+					return false;
+				}
+				HeartbeatAt = TClock::now() + HeartbeatInterval;
+				AckDeadline = std::min(AckDeadline, HeartbeatAt);
+				return true;
 			};
 			while(!Stop)
 			{
 				const auto Now = TClock::now();
 				if(!Ready && Now >= HandshakeDeadline)
-					break;
-				if(Now >= HeartbeatAt)
 				{
-					if(AwaitingAck || !Heartbeat())
-						break;
-					HeartbeatAt = Now + HeartbeatInterval;
+					Reason = HeartbeatInterval == 0ms ? "timed out waiting for Discord HELLO" : "timed out waiting for Discord READY or RESUMED";
+					break;
 				}
+				if(Now >= AckDeadline)
+				{
+					Reason = "heartbeat ACK missing after " + std::to_string(HeartbeatInterval.count()) + " ms";
+					break;
+				}
+				if(Now >= HeartbeatAt && !Heartbeat())
+					break;
 				std::string Text;
 				const int Result = Socket.Read(Text, CloseCode);
 				if(Result < 0)
@@ -423,21 +483,42 @@ void RunDiscordGateway(const std::string &Token, bool GuildChat, const std::atom
 					const auto *pInterval = json_object_get(pData, "heartbeat_interval");
 					const int Interval = pInterval->type == json_integer ? json_int_get(pInterval) : 0;
 					if(HeartbeatInterval.count() != 0 || Interval < 1000 || Interval > 300000)
+					{
+						Reason = HeartbeatInterval != 0ms ? "duplicate Discord HELLO" : "invalid heartbeat interval in Discord HELLO";
 						break;
+					}
 					HeartbeatInterval = std::chrono::milliseconds(Interval);
 					HeartbeatAt = Now + std::chrono::milliseconds(secure_rand_below(Interval));
 					HandshakeDeadline = Now + 30s;
 					if(!Socket.SendText(Authenticate(Token, Session, Sequence, GuildChat)))
+					{
+						Reason = "could not send Discord IDENTIFY or RESUME: " + Socket.Error();
 						break;
+					}
 				}
 				else if(Op == 11)
-					AwaitingAck = false;
-				else if(Op == 1 && !Heartbeat())
-					break;
+					AckDeadline = TClock::time_point::max();
+				else if(Op == 1)
+				{
+					if(HeartbeatInterval == 0ms)
+					{
+						Reason = "Discord requested a heartbeat before HELLO";
+						break;
+					}
+					if(!Heartbeat())
+						break;
+				}
 				else if(Op == 7 || Op == 9)
 				{
-					if(Op == 9 && (pData->type != json_boolean || !json_boolean_get(pData)))
-						CloseCode = 4009;
+					if(Op == 7)
+						Reason = "Discord requested a reconnect (opcode 7)";
+					else if(pData->type == json_boolean && json_boolean_get(pData))
+						Reason = "Discord reported an invalid session (opcode 9, resumable)";
+					else
+					{
+						Reason = "Discord reported an invalid session (opcode 9, identify required)";
+						ResetSession = true;
+					}
 					break;
 				}
 				else if(Op == 0)
@@ -462,7 +543,13 @@ void RunDiscordGateway(const std::string &Token, bool GuildChat, const std::atom
 		Ready = false;
 		if(Stop)
 			break;
-		log_warn("discord", "Gateway disconnected (close code %d)", CloseCode);
+		if(Reason.empty())
+			Reason = Socket.Error();
+		const auto Elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(TClock::now() - AttemptStarted).count();
+		if(CloseCode != 0)
+			log_warn("discord", "Gateway disconnected after %lld ms: %s (close code %d)", (long long)Elapsed, Reason.c_str(), CloseCode);
+		else
+			log_warn("discord", "Gateway disconnected after %lld ms: %s", (long long)Elapsed, Reason.c_str());
 		if(CloseCode == 4014 && GuildChat)
 		{
 			log_warn("discord", "Discord denied Message Content Intent. Account DMs will reconnect. Enable the intent and restart for channel chat.");
@@ -474,7 +561,7 @@ void RunDiscordGateway(const std::string &Token, bool GuildChat, const std::atom
 			log_error("discord", "Check schnupp_discord_bot_token and the bot's Gateway intents");
 			break;
 		}
-		if(CloseCode == 4007 || CloseCode == 4009 || CloseCode == 1000 || CloseCode == 1001)
+		if(ResetSession || CloseCode == 4007 || CloseCode == 4009 || CloseCode == 1000 || CloseCode == 1001)
 		{
 			Session.clear();
 			Host = DEFAULT_HOST;
