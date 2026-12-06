@@ -3105,8 +3105,10 @@ void CGameContext::OnStartInfoNetMessage(const CNetMsg_Cl_StartInfo *pMsg, int C
 {
 	CPlayer *pPlayer = m_apPlayers[ClientId];
 
-	if(pPlayer->m_IsReady)
+	//<schnupp>
+	if(pPlayer->m_IsReady || Accounts().JoinCheckPending(ClientId))
 		return;
+	//</schnupp>
 
 	pPlayer->m_LastChangeInfo = Server()->Tick();
 
@@ -3138,12 +3140,9 @@ void CGameContext::OnStartInfoNetMessage(const CNetMsg_Cl_StartInfo *pMsg, int C
 	// send tuning parameters to client
 	SendTuningParams(ClientId, pPlayer->m_TuneZone);
 
-	// client is ready to enter
-	pPlayer->m_IsReady = true;
-	CNetMsg_Sv_ReadyToEnter ReadyMsg;
-	Server()->SendPackMsg(&ReadyMsg, MSGFLAG_VITAL | MSGFLAG_FLUSH, ClientId);
-
-	Server()->ExpireServerInfo();
+	//<schnupp>
+	Accounts().BeginJoin(*this, ClientId);
+	//</schnupp>
 }
 
 void CGameContext::ConTuneParam(IConsole::IResult *pResult, void *pUserData)

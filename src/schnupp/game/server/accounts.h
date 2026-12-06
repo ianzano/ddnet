@@ -29,6 +29,8 @@ public:
 	void RegisterCommands(CGameContext &Game, IConsole &Console);
 	void ResetClient(int ClientId, bool KeepLogin);
 	void SetJoinName(int ClientId, const char *pRequestedName);
+	bool JoinCheckPending(int ClientId) const;
+	void BeginJoin(CGameContext &Game, int ClientId);
 	void RefreshStaff(int ClientId);
 	void Tick(CGameContext &Game);
 	bool LoggedIn(int ClientId) const;
@@ -51,7 +53,7 @@ private:
 		int64_t m_Issued = 0;
 		int64_t m_Expires = 0;
 		int64_t m_NextRequest = 0;
-		bool m_CheckJoinName = false;
+		int64_t m_JoinDeadline = 0;
 		bool m_RegisterRequest = false;
 		std::shared_ptr<CAccountStore::CLookup> m_pJoin;
 		std::shared_ptr<CAccountStore::CLookup> m_pRequest;
@@ -81,7 +83,8 @@ private:
 	static void ConConfirm(IConsole::IResult *pResult, void *pUserData);
 	void Request(CGameContext &Game, int ClientId, const char *pName, bool Register);
 	void FinishRequest(CGameContext &Game, int ClientId);
-	void CheckJoin(CGameContext &Game, int ClientId);
+	void CheckJoin(CGameContext &Game, int ClientId, int64_t Now);
+	void FinishJoin(CGameContext &Game, int ClientId);
 	void ApplyAccount(CGameContext &Game, int ClientId, const CAccount &Account);
 	bool NameAvailable(int ClientId, const char *pName);
 	void IssueCode(CGameContext &Game, int ClientId, const char *pDiscordId);

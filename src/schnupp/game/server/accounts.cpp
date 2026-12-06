@@ -11,6 +11,8 @@
 #include <engine/server/server.h>
 #include <engine/shared/config.h>
 
+#include <generated/protocol.h>
+
 #include <game/server/entities/character.h>
 #include <game/server/gamecontext.h>
 #include <game/server/player.h>
@@ -23,6 +25,7 @@
 namespace
 {
 	constexpr int CODE_LIFETIME = 120;
+	constexpr int JOIN_TIMEOUT = 2;
 	constexpr int MAX_HISTORY_QUERIES = 4;
 
 	bool ValidName(const char *pName)
@@ -195,7 +198,7 @@ void CAccounts::ResetClient(int ClientId, bool KeepLogin)
 	CSession &Session = m_aSessions[ClientId];
 	Cancel(Session);
 	Session.m_pJoin.reset();
-	Session.m_CheckJoinName = false;
+	Session.m_JoinDeadline = 0;
 	if(!KeepLogin)
 	{
 		m_Discord.Staff().ResetClient(ClientId);
@@ -207,12 +210,6 @@ void CAccounts::SetJoinName(int ClientId, const char *pRequestedName)
 {
 	CSession &Session = m_aSessions[ClientId];
 	Session.m_JoinName = ValidName(pRequestedName) ? pRequestedName : "";
-	Session.m_CheckJoinName = !LoggedIn(ClientId) && !Session.m_JoinName.empty();
-	if(Session.m_CheckJoinName)
-	{
-		Session.m_pJoin = m_Store.LookupAccount(Session.m_JoinName);
-		Session.m_CheckJoinName = Session.m_pJoin == nullptr;
-	}
 	if(LoggedIn(ClientId) && NameAvailable(ClientId, Session.m_AccountName.c_str()))
 	{
 		m_Server.SetClientName(ClientId, Session.m_AccountName.c_str());
@@ -247,21 +244,51 @@ void CAccounts::RefreshStaff(int ClientId)
 		m_Discord.Staff().ResetClient(ClientId);
 }
 
-void CAccounts::CheckJoin(CGameContext &Game, int ClientId)
+bool CAccounts::JoinCheckPending(int ClientId) const
+{
+	return m_aSessions[ClientId].m_JoinDeadline != 0;
+}
+
+void CAccounts::BeginJoin(CGameContext &Game, int ClientId)
 {
 	auto &Session = m_aSessions[ClientId];
-	if(Session.m_CheckJoinName)
+	if(LoggedIn(ClientId) || Session.m_JoinName.empty())
 	{
-		Session.m_pJoin = m_Store.LookupAccount(Session.m_JoinName);
-		Session.m_CheckJoinName = Session.m_pJoin == nullptr;
-	}
-	if(!Session.m_pJoin || !Session.m_pJoin->m_Completed.load())
+		FinishJoin(Game, ClientId);
 		return;
-	const auto pResult = std::move(Session.m_pJoin);
-	const auto &Account = pResult->m_Account;
-	if(pResult->m_Success && Account.m_Name == Session.m_JoinName &&
-		Account.m_Ip == m_Server.ClientAddrString(ClientId, false) && NameAvailable(ClientId, Account.m_Name.c_str()))
-		ApplyAccount(Game, ClientId, Account);
+	}
+	Session.m_JoinDeadline = time_get() + JOIN_TIMEOUT * time_freq();
+	Session.m_pJoin = m_Store.LookupAccount(Session.m_JoinName);
+}
+
+void CAccounts::CheckJoin(CGameContext &Game, int ClientId, int64_t Now)
+{
+	auto &Session = m_aSessions[ClientId];
+	if(!Session.m_pJoin && Now < Session.m_JoinDeadline)
+		Session.m_pJoin = m_Store.LookupAccount(Session.m_JoinName);
+	if(Session.m_pJoin && Session.m_pJoin->m_Completed.load())
+	{
+		const auto &Result = *Session.m_pJoin;
+		const auto &Account = Result.m_Account;
+		if(Result.m_Success && Account.m_Name == Session.m_JoinName &&
+			Account.m_Ip == m_Server.ClientAddrString(ClientId, false) && NameAvailable(ClientId, Account.m_Name.c_str()))
+			ApplyAccount(Game, ClientId, Account);
+	}
+	else if(Now < Session.m_JoinDeadline)
+		return;
+
+	FinishJoin(Game, ClientId);
+}
+
+void CAccounts::FinishJoin(CGameContext &Game, int ClientId)
+{
+	auto &Session = m_aSessions[ClientId];
+	Session.m_pJoin.reset();
+	Session.m_JoinDeadline = 0;
+	Game.m_apPlayers[ClientId]->m_IsReady = true;
+	CNetMsg_Sv_ReadyToEnter ReadyMsg;
+	m_Server.SendPackMsg(&ReadyMsg, MSGFLAG_VITAL | MSGFLAG_FLUSH, ClientId);
+	m_Server.ExpireServerInfo();
 }
 
 bool CAccounts::CanResume(int ClientId, int IncomingId)
@@ -302,8 +329,6 @@ void CAccounts::Request(CGameContext &Game, int ClientId, const char *pName, boo
 	if(!pLookup)
 		return Tell("Accounts are currently unavailable.");
 	Cancel(Session);
-	Session.m_pJoin.reset();
-	Session.m_CheckJoinName = false;
 	Session.m_PendingName = pName;
 	Session.m_RegisterRequest = Register;
 	Session.m_pRequest = std::move(pLookup);
@@ -414,9 +439,17 @@ void CAccounts::Finish(CGameContext &Game, int ClientId, const CAccountStore::CW
 
 	if(Register || Result.m_UniqueDiscordLink)
 		m_Discord.QueueRegistrationRole(Account.m_DiscordId);
+	char aPreviousName[MAX_NAME_LENGTH];
+	str_copy(aPreviousName, m_Server.ClientName(ClientId));
 	Cancel(Session);
 	ApplyAccount(Game, ClientId, Account);
 	Game.SendChatTarget(ClientId, Register ? "Account registered. You are logged in." : "You are logged in.");
+	if(!Register)
+	{
+		char aMessage[MAX_CHAT_LENGTH];
+		str_format(aMessage, sizeof(aMessage), "%s is now logged in as %s.", aPreviousName, Name.c_str());
+		Game.SendChat(-1, TEAM_ALL, aMessage, -1);
+	}
 }
 
 void CAccounts::ApplyAccount(CGameContext &Game, int ClientId, const CAccount &Account)
@@ -426,6 +459,10 @@ void CAccounts::ApplyAccount(CGameContext &Game, int ClientId, const CAccount &A
 	Session.m_DiscordId = Account.m_DiscordId;
 	if(!m_Server.HasLocalRconAuth(ClientId))
 		m_Discord.Staff().SetAccount(ClientId, Account.m_DiscordId);
+	m_Server.SetClientName(ClientId, Account.m_Name.c_str());
+	if(!m_Server.ClientIngame(ClientId))
+		return;
+
 	if(CCharacter *pCharacter = Game.GetPlayerChar(ClientId))
 	{
 		pCharacter->m_AccountRankedRun = false;
@@ -433,7 +470,6 @@ void CAccounts::ApplyAccount(CGameContext &Game, int ClientId, const CAccount &A
 		if(pCharacter->m_DDRaceState == ERaceState::STARTED)
 			Game.SendChatTarget(ClientId, "Your current run is unranked. Start a new run to record a time.");
 	}
-	m_Server.SetClientName(ClientId, Account.m_Name.c_str());
 	m_Server.ExpireServerInfo();
 	Game.SendRename7(ClientId);
 	Game.m_apPlayers[ClientId]->m_ScoreQueryResult.reset();
@@ -445,6 +481,13 @@ void CAccounts::ApplyAccount(CGameContext &Game, int ClientId, const CAccount &A
 void CAccounts::Tick(CGameContext &Game)
 {
 	m_Store.Tick();
+	const int64_t Now = time_get();
+	for(int ClientId = 0; ClientId < MAX_CLIENTS; ++ClientId)
+	{
+		if(JoinCheckPending(ClientId))
+			CheckJoin(Game, ClientId, Now);
+	}
+
 	if(!Game.DiscordChatEnabled())
 		m_DiscordLookups.clear();
 	else if(m_Store.Ready())
@@ -458,7 +501,6 @@ void CAccounts::Tick(CGameContext &Game)
 	}
 	if(!m_Store.Ready())
 		return;
-	const int64_t Now = time_get();
 	const bool Poll = Now >= m_NextPoll;
 	if(Poll)
 	{
@@ -471,7 +513,6 @@ void CAccounts::Tick(CGameContext &Game)
 		CSession &Session = m_aSessions[ClientId];
 		if(!Game.m_apPlayers[ClientId] || !m_Server.ClientIngame(ClientId))
 			continue;
-		CheckJoin(Game, ClientId);
 		if(Session.m_pRequest && Session.m_pRequest->m_Completed.load())
 			FinishRequest(Game, ClientId);
 		if(Session.m_pWrite)
