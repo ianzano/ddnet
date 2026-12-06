@@ -396,7 +396,10 @@ void CGameContext::CreateExplosion(vec2 Pos, int Owner, int Weapon, bool NoDamag
 	float Radius = 135.0f;
 	float InnerRadius = 48.0f;
 	int Num = m_World.FindEntities(Pos, Radius, apEnts, MAX_CLIENTS, CGameWorld::ENTTYPE_CHARACTER);
-	CClientMask TeamMask = CClientMask().set();
+	//<schnupp>
+	std::bitset<SSwitchers::NUM_STATES> TeamMask;
+	TeamMask.set();
+	//</schnupp>
 	for(int i = 0; i < Num; i++)
 	{
 		auto *pChar = static_cast<CCharacter *>(apEnts[i]);
@@ -429,9 +432,11 @@ void CGameContext::CreateExplosion(vec2 Pos, int Owner, int Weapon, bool NoDamag
 			// Explode at most once per team
 			if((pOwnerChar ? pOwnerChar->GrenadeHitDisabled() : !g_Config.m_SvHit) || NoDamage)
 			{
-				int PlayerTeam = pChar->Team();
-				if(PlayerTeam == TEAM_SUPER)
+				//<schnupp>
+				if(pChar->Team() == TEAM_SUPER)
 					continue;
+				const int PlayerTeam = pChar->SwitchTeam();
+				//</schnupp>
 				if(!TeamMask.test(PlayerTeam))
 					continue;
 				TeamMask.reset(PlayerTeam);
@@ -522,10 +527,15 @@ void CGameContext::SnapSwitchers(int SnappingClient)
 		return;
 
 	CPlayer *pPlayer = SnappingClient != SERVER_DEMO_CLIENT ? m_apPlayers[SnappingClient] : nullptr;
-	int Team = pPlayer && pPlayer->GetCharacter() ? pPlayer->GetCharacter()->Team() : 0;
+	//<schnupp>
+	CCharacter *pCharacter = pPlayer ? pPlayer->GetCharacter() : nullptr;
 
 	if(pPlayer && (pPlayer->GetTeam() == TEAM_SPECTATORS || pPlayer->IsPaused()) && pPlayer->SpectatorId() != SPEC_FREEVIEW && m_apPlayers[pPlayer->SpectatorId()] && m_apPlayers[pPlayer->SpectatorId()]->GetCharacter())
-		Team = m_apPlayers[pPlayer->SpectatorId()]->GetCharacter()->Team();
+		pCharacter = m_apPlayers[pPlayer->SpectatorId()]->GetCharacter();
+
+	const int Team = pCharacter ? pCharacter->Team() : TEAM_FLOCK;
+	const int SwitchTeam = pCharacter ? pCharacter->SwitchTeam() : TEAM_FLOCK;
+	//</schnupp>
 
 	if(Team == TEAM_SUPER)
 		return;
@@ -545,15 +555,17 @@ void CGameContext::SnapSwitchers(int SnappingClient)
 
 	for(int i = 0; i <= SwitchState.m_HighestSwitchNumber; i++)
 	{
-		int Status = (int)Switchers()[i].m_aStatus[Team];
+		//<schnupp>
+		int Status = (int)Switchers()[i].m_aStatus[SwitchTeam];
 		SwitchState.m_aStatus[i / 32] |= (Status << (i % 32));
 
-		int EndTick = Switchers()[i].m_aEndTick[Team];
-		if(EndTick > 0 && EndTick < Server()->Tick() + 3 * Server()->TickSpeed() && Switchers()[i].m_aLastUpdateTick[Team] < Server()->Tick())
+		int EndTick = Switchers()[i].m_aEndTick[SwitchTeam];
+		if(EndTick > 0 && EndTick < Server()->Tick() + 3 * Server()->TickSpeed() && Switchers()[i].m_aLastUpdateTick[SwitchTeam] < Server()->Tick())
 		{
 			// only keep track of EndTicks that have less than three second left and are not currently being updated by a player being present on a switch tile, to limit how often these are sent
-			vEndTicks.emplace_back(Switchers()[i].m_aEndTick[Team], i);
+			vEndTicks.emplace_back(EndTick, i);
 		}
+		//</schnupp>
 	}
 
 	// send the endtick of switchers that are about to toggle back (up to four, prioritizing those with the earliest endticks)
@@ -1556,7 +1568,9 @@ void CGameContext::OnTick()
 
 	for(auto &Switcher : Switchers())
 	{
-		for(int j = 0; j < NUM_DDRACE_TEAMS; ++j)
+		//<schnupp>
+		for(int j = 0; j < SSwitchers::NUM_STATES; ++j)
+		//</schnupp>
 		{
 			if(Switcher.m_aEndTick[j] <= Server()->Tick() && Switcher.m_aType[j] == TILE_SWITCHTIMEDOPEN)
 			{
@@ -1952,7 +1966,12 @@ void CGameContext::OnClientConnected(int ClientId, void *pData)
 	}
 
 	// Check which team the player should be on
-	const int StartTeam = (Spec || g_Config.m_SvTournamentMode) ? TEAM_SPECTATORS : m_pController->GetAutoTeam(ClientId);
+	//<schnupp>
+	const bool Ghost = Server()->IsGhost(ClientId);
+	const int StartTeam = Ghost && !Spec ? TEAM_GAME :
+			      (Spec || g_Config.m_SvTournamentMode) ? TEAM_SPECTATORS : m_pController->GetAutoTeam(ClientId);
+	m_pController->Teams().SetGhost(ClientId, Ghost);
+	//</schnupp>
 	CreatePlayer(ClientId, StartTeam, Afk, LastWhisperTo);
 
 	SendMotd(ClientId);
@@ -1975,6 +1994,7 @@ void CGameContext::OnClientDrop(int ClientId, const char *pReason)
 	m_pController->OnPlayerDisconnect(m_apPlayers[ClientId], pReason);
 	//<schnupp>
 	Accounts().ResetClient(ClientId, false);
+	m_pController->Teams().m_Core.SetGhost(ClientId, false);
 	//</schnupp>
 	delete m_apPlayers[ClientId];
 	m_apPlayers[ClientId] = nullptr;
@@ -2620,12 +2640,16 @@ void CGameContext::OnCallVoteNetMessage(const CNetMsg_Cl_CallVote *pMsg, int Cli
 			int NumPlayers = 0;
 			for(int i = 0; i < MAX_CLIENTS; ++i)
 			{
-				if(m_apPlayers[i] && m_apPlayers[i]->GetTeam() != TEAM_SPECTATORS && !GetDDRaceTeam(i))
+				//<schnupp>
+				if(m_apPlayers[i] && !Server()->IsGhost(i) && m_apPlayers[i]->GetTeam() != TEAM_SPECTATORS && !GetDDRaceTeam(i))
+				//</schnupp>
 				{
 					NumPlayers++;
 					for(int j = 0; j < i; j++)
 					{
-						if(m_apPlayers[j] && m_apPlayers[j]->GetTeam() != TEAM_SPECTATORS && !GetDDRaceTeam(j))
+						//<schnupp>
+						if(m_apPlayers[j] && !Server()->IsGhost(j) && m_apPlayers[j]->GetTeam() != TEAM_SPECTATORS && !GetDDRaceTeam(j))
+						//</schnupp>
 						{
 							if(!net_addr_comp_noport(apAddresses[i], apAddresses[j]))
 							{

@@ -61,6 +61,33 @@ void CGameControllerDDNet::HandleCharacterTiles(CCharacter *pChr, int MapIndex)
 
 	const ERaceState PlayerDDRaceState = pChr->m_DDRaceState;
 	bool IsOnStartTile = (TileIndex == TILE_START) || (TileFIndex == TILE_START) || FTile1 == TILE_START || FTile2 == TILE_START || FTile3 == TILE_START || FTile4 == TILE_START || Tile1 == TILE_START || Tile2 == TILE_START || Tile3 == TILE_START || Tile4 == TILE_START;
+	//<schnupp>
+	const bool IsOnFinishTile = (TileIndex == TILE_FINISH) || (TileFIndex == TILE_FINISH) || FTile1 == TILE_FINISH || FTile2 == TILE_FINISH || FTile3 == TILE_FINISH || FTile4 == TILE_FINISH || Tile1 == TILE_FINISH || Tile2 == TILE_FINISH || Tile3 == TILE_FINISH || Tile4 == TILE_FINISH;
+	if(Server()->IsGhost(ClientId))
+	{
+		if(IsOnStartTile && PlayerDDRaceState != ERaceState::CHEATED)
+		{
+			if(g_Config.m_SvResetPickups)
+				pChr->ResetPickups();
+			pChr->m_DDRaceState = ERaceState::STARTED;
+			pChr->m_StartTime = Server()->Tick();
+			pChr->m_LastTimeCp = -1;
+			pChr->m_LastTimeCpBroadcasted = -1;
+			for(float &Time : pChr->m_aCurrentTimeCp)
+				Time = 0.0f;
+		}
+		if(IsOnFinishTile && PlayerDDRaceState == ERaceState::STARTED)
+		{
+			pChr->m_DDRaceState = ERaceState::FINISHED;
+			char aTime[32];
+			str_time_float((Server()->Tick() - pChr->m_StartTime) / (float)Server()->TickSpeed(), ETimeFormat::HOURS_CENTISECS, aTime, sizeof(aTime));
+			char aMessage[64];
+			str_format(aMessage, sizeof(aMessage), "Ghost finish in %s (unranked).", aTime);
+			GameServer()->SendChatTarget(ClientId, aMessage);
+		}
+		return;
+	}
+	//</schnupp>
 	// start
 	if(IsOnStartTile && PlayerDDRaceState != ERaceState::CHEATED)
 	{
@@ -98,7 +125,9 @@ void CGameControllerDDNet::HandleCharacterTiles(CCharacter *pChr, int MapIndex)
 	}
 
 	// finish
-	if(((TileIndex == TILE_FINISH) || (TileFIndex == TILE_FINISH) || FTile1 == TILE_FINISH || FTile2 == TILE_FINISH || FTile3 == TILE_FINISH || FTile4 == TILE_FINISH || Tile1 == TILE_FINISH || Tile2 == TILE_FINISH || Tile3 == TILE_FINISH || Tile4 == TILE_FINISH) && PlayerDDRaceState == ERaceState::STARTED)
+	//<schnupp>
+	if(IsOnFinishTile && PlayerDDRaceState == ERaceState::STARTED)
+	//</schnupp>
 		Teams().OnCharacterFinish(ClientId);
 
 	// unlock team
@@ -252,7 +281,9 @@ void CGameControllerDDNet::DoTeamChange(class CPlayer *pPlayer, int Team, bool D
 
 	if(Team == TEAM_SPECTATORS)
 	{
-		if(g_Config.m_SvTeam != SV_TEAM_FORCED_SOLO && pCharacter)
+		//<schnupp>
+		if(g_Config.m_SvTeam != SV_TEAM_FORCED_SOLO && pCharacter && !Server()->IsGhost(pPlayer->GetCid()))
+		//</schnupp>
 		{
 			Teams().OnCharacterDeath(pPlayer->GetCid(), WEAPON_GAME);
 			// Joining spectators should not kill a locked team, but should still

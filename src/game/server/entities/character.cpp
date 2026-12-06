@@ -185,6 +185,9 @@ void CCharacter::SetJumps(int Jumps)
 
 void CCharacter::SetSolo(bool Solo)
 {
+	//<schnupp>
+	Solo = Solo || Server()->IsGhost(m_pPlayer->GetCid());
+	//</schnupp>
 	m_Core.m_Solo = Solo;
 	Teams()->m_Core.SetSolo(m_pPlayer->GetCid(), Solo);
 }
@@ -1039,19 +1042,16 @@ void CCharacter::Die(int Killer, int Weapon, bool SendKillMsg)
 		Killer, Server()->ClientName(Killer),
 		m_pPlayer->GetCid(), Server()->ClientName(m_pPlayer->GetCid()), Weapon, ModeSpecial);
 
-	if(SendKillMsg)
+	//<schnupp>
+	if(SendKillMsg && !Server()->IsGhost(m_pPlayer->GetCid()))
+	//</schnupp>
 	{
 		SendDeathMessageIfNotInLockedTeam(Killer, Weapon, ModeSpecial);
 	}
 
 	// a nice sound, and bursting tee death effect
-	//<schnupp>
-	if(!Server()->IsGhost(m_pPlayer->GetCid()))
-	{
-		GameServer()->CreateSound(m_Pos, SOUND_PLAYER_DIE, TeamMask());
-		GameServer()->CreateDeath(m_Pos, m_pPlayer->GetCid(), TeamMask());
-	}
-	//</schnupp>
+	GameServer()->CreateSound(m_Pos, SOUND_PLAYER_DIE, TeamMask());
+	GameServer()->CreateDeath(m_Pos, m_pPlayer->GetCid(), TeamMask());
 
 	// this is to rate limit respawning to 3 secs
 	m_pPlayer->m_PreviousDieTick = m_pPlayer->m_DieTick;
@@ -1062,7 +1062,10 @@ void CCharacter::Die(int Killer, int Weapon, bool SendKillMsg)
 
 	GameServer()->m_World.RemoveEntity(this);
 	GameServer()->m_World.m_Core.m_apCharacters[m_pPlayer->GetCid()] = nullptr;
-	Teams()->OnCharacterDeath(GetPlayer()->GetCid(), Weapon);
+	//<schnupp>
+	if(!Server()->IsGhost(GetPlayer()->GetCid()))
+		Teams()->OnCharacterDeath(GetPlayer()->GetCid(), Weapon);
+	//</schnupp>
 	CancelSwapRequests();
 }
 
@@ -1227,6 +1230,11 @@ void CCharacter::SnapCharacter(int SnappingClient, int MapId)
 
 bool CCharacter::CanSnapCharacter(int SnappingClient)
 {
+	//<schnupp>
+	if(Server()->IsGhost(m_pPlayer->GetCid()) &&
+		(SnappingClient == SERVER_DEMO_CLIENT || !Server()->CanSeePlayer(SnappingClient, m_pPlayer->GetCid())))
+		return false;
+	//</schnupp>
 	if(SnappingClient == SERVER_DEMO_CLIENT)
 		return true;
 
@@ -1620,8 +1628,17 @@ bool CCharacter::IsSwitchActiveCb(unsigned char Number, void *pUser)
 {
 	CCharacter *pThis = (CCharacter *)pUser;
 	auto &aSwitchers = pThis->Switchers();
-	return !aSwitchers.empty() && pThis->Team() != TEAM_SUPER && aSwitchers[Number].m_aStatus[pThis->Team()];
+	//<schnupp>
+	return !aSwitchers.empty() && pThis->Team() != TEAM_SUPER && aSwitchers[Number].m_aStatus[pThis->SwitchTeam()];
+	//</schnupp>
 }
+
+//<schnupp>
+int CCharacter::SwitchTeam()
+{
+	return Teams()->m_Core.SwitchTeam(GetPlayer()->GetCid());
+}
+//</schnupp>
 
 void CCharacter::SetTimeCheckpoint(int TimeCheckpoint)
 {
@@ -1854,59 +1871,77 @@ void CCharacter::HandleTiles(int Index)
 	const int SwitchDelay = Collision()->GetSwitchDelay(MapIndex);
 	if(SwitchType == TILE_SWITCHOPEN && Team() != TEAM_SUPER && SwitchNumber > 0)
 	{
-		Switchers()[SwitchNumber].m_aStatus[Team()] = true;
-		Switchers()[SwitchNumber].m_aEndTick[Team()] = 0;
-		Switchers()[SwitchNumber].m_aType[Team()] = TILE_SWITCHOPEN;
-		Switchers()[SwitchNumber].m_aLastUpdateTick[Team()] = Server()->Tick();
+		//<schnupp>
+		Switchers()[SwitchNumber].m_aStatus[SwitchTeam()] = true;
+		Switchers()[SwitchNumber].m_aEndTick[SwitchTeam()] = 0;
+		Switchers()[SwitchNumber].m_aType[SwitchTeam()] = TILE_SWITCHOPEN;
+		Switchers()[SwitchNumber].m_aLastUpdateTick[SwitchTeam()] = Server()->Tick();
+		//</schnupp>
 	}
 	else if(SwitchType == TILE_SWITCHTIMEDOPEN && Team() != TEAM_SUPER && SwitchNumber > 0)
 	{
-		Switchers()[SwitchNumber].m_aStatus[Team()] = true;
-		Switchers()[SwitchNumber].m_aEndTick[Team()] = Server()->Tick() + 1 + SwitchDelay * Server()->TickSpeed();
-		Switchers()[SwitchNumber].m_aType[Team()] = TILE_SWITCHTIMEDOPEN;
-		Switchers()[SwitchNumber].m_aLastUpdateTick[Team()] = Server()->Tick();
+		//<schnupp>
+		Switchers()[SwitchNumber].m_aStatus[SwitchTeam()] = true;
+		Switchers()[SwitchNumber].m_aEndTick[SwitchTeam()] = Server()->Tick() + 1 + SwitchDelay * Server()->TickSpeed();
+		Switchers()[SwitchNumber].m_aType[SwitchTeam()] = TILE_SWITCHTIMEDOPEN;
+		Switchers()[SwitchNumber].m_aLastUpdateTick[SwitchTeam()] = Server()->Tick();
+		//</schnupp>
 	}
 	else if(SwitchType == TILE_SWITCHTIMEDCLOSE && Team() != TEAM_SUPER && SwitchNumber > 0)
 	{
-		Switchers()[SwitchNumber].m_aStatus[Team()] = false;
-		Switchers()[SwitchNumber].m_aEndTick[Team()] = Server()->Tick() + 1 + SwitchDelay * Server()->TickSpeed();
-		Switchers()[SwitchNumber].m_aType[Team()] = TILE_SWITCHTIMEDCLOSE;
-		Switchers()[SwitchNumber].m_aLastUpdateTick[Team()] = Server()->Tick();
+		//<schnupp>
+		Switchers()[SwitchNumber].m_aStatus[SwitchTeam()] = false;
+		Switchers()[SwitchNumber].m_aEndTick[SwitchTeam()] = Server()->Tick() + 1 + SwitchDelay * Server()->TickSpeed();
+		Switchers()[SwitchNumber].m_aType[SwitchTeam()] = TILE_SWITCHTIMEDCLOSE;
+		Switchers()[SwitchNumber].m_aLastUpdateTick[SwitchTeam()] = Server()->Tick();
+		//</schnupp>
 	}
 	else if(SwitchType == TILE_SWITCHCLOSE && Team() != TEAM_SUPER && SwitchNumber > 0)
 	{
-		Switchers()[SwitchNumber].m_aStatus[Team()] = false;
-		Switchers()[SwitchNumber].m_aEndTick[Team()] = 0;
-		Switchers()[SwitchNumber].m_aType[Team()] = TILE_SWITCHCLOSE;
-		Switchers()[SwitchNumber].m_aLastUpdateTick[Team()] = Server()->Tick();
+		//<schnupp>
+		Switchers()[SwitchNumber].m_aStatus[SwitchTeam()] = false;
+		Switchers()[SwitchNumber].m_aEndTick[SwitchTeam()] = 0;
+		Switchers()[SwitchNumber].m_aType[SwitchTeam()] = TILE_SWITCHCLOSE;
+		Switchers()[SwitchNumber].m_aLastUpdateTick[SwitchTeam()] = Server()->Tick();
+		//</schnupp>
 	}
 	else if(SwitchType == TILE_FREEZE && Team() != TEAM_SUPER && !m_Core.m_Invincible)
 	{
-		if(SwitchNumber == 0 || Switchers()[SwitchNumber].m_aStatus[Team()])
+		//<schnupp>
+		if(SwitchNumber == 0 || Switchers()[SwitchNumber].m_aStatus[SwitchTeam()])
+		//</schnupp>
 		{
 			Freeze(SwitchDelay);
 		}
 	}
 	else if(SwitchType == TILE_DFREEZE && Team() != TEAM_SUPER && !m_Core.m_Invincible)
 	{
-		if(SwitchNumber == 0 || Switchers()[SwitchNumber].m_aStatus[Team()])
+		//<schnupp>
+		if(SwitchNumber == 0 || Switchers()[SwitchNumber].m_aStatus[SwitchTeam()])
+		//</schnupp>
 			m_Core.m_DeepFrozen = true;
 	}
 	else if(SwitchType == TILE_DUNFREEZE && Team() != TEAM_SUPER && !m_Core.m_Invincible)
 	{
-		if(SwitchNumber == 0 || Switchers()[SwitchNumber].m_aStatus[Team()])
+		//<schnupp>
+		if(SwitchNumber == 0 || Switchers()[SwitchNumber].m_aStatus[SwitchTeam()])
+		//</schnupp>
 			m_Core.m_DeepFrozen = false;
 	}
 	else if(SwitchType == TILE_LFREEZE && Team() != TEAM_SUPER && !m_Core.m_Invincible)
 	{
-		if(SwitchNumber == 0 || Switchers()[SwitchNumber].m_aStatus[Team()])
+		//<schnupp>
+		if(SwitchNumber == 0 || Switchers()[SwitchNumber].m_aStatus[SwitchTeam()])
+		//</schnupp>
 		{
 			m_Core.m_LiveFrozen = true;
 		}
 	}
 	else if(SwitchType == TILE_LUNFREEZE && Team() != TEAM_SUPER && !m_Core.m_Invincible)
 	{
-		if(SwitchNumber == 0 || Switchers()[SwitchNumber].m_aStatus[Team()])
+		//<schnupp>
+		if(SwitchNumber == 0 || Switchers()[SwitchNumber].m_aStatus[SwitchTeam()])
+		//</schnupp>
 		{
 			m_Core.m_LiveFrozen = false;
 		}

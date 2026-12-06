@@ -22,6 +22,9 @@
 #include <game/server/gamecontroller.h>
 #include <game/server/gameworld.h>
 #include <game/server/player.h>
+//<schnupp>
+#include <game/server/teams.h>
+//</schnupp>
 #include <game/version.h>
 
 //<schnupp>
@@ -208,10 +211,20 @@ TEST_F(GameWorld, GhostPrivacyFollowsRconRoles)
 	EXPECT_FALSE(m_pServer->Translate(TranslatedId, Player));
 	const char *pGhostName = m_pServer->ClientName(Ghost);
 	EXPECT_FALSE(GameServer()->FindClientIdByName(pGhostName, Moderator).has_value());
-	EXPECT_FALSE(GameServer()->m_pController->CanJoinTeam(TEAM_GAME, Ghost, nullptr, 0));
-	GameServer()->m_apPlayers[Ghost]->SetTeam(TEAM_GAME, true);
-	EXPECT_EQ(GameServer()->m_apPlayers[Ghost]->GetTeam(), TEAM_SPECTATORS);
-	EXPECT_EQ(GameServer()->GetPlayerChar(Ghost), nullptr);
+	EXPECT_TRUE(GameServer()->m_pController->CanJoinTeam(TEAM_GAME, Ghost, nullptr, 0));
+	CPlayer *pGhost = GameServer()->m_apPlayers[Ghost];
+	pGhost->SetTeam(TEAM_GAME, false);
+	GameServer()->m_pController->OnPlayerConnect(pGhost);
+	pGhost->Tick();
+	EXPECT_EQ(pGhost->GetTeam(), TEAM_GAME);
+	CCharacter *pCharacter = GameServer()->GetPlayerChar(Ghost);
+	ASSERT_NE(pCharacter, nullptr);
+	EXPECT_FALSE(pCharacter->CanSnapCharacter(Player));
+	EXPECT_FALSE(pCharacter->CanSnapCharacter(Moderator));
+	pCharacter->Teams()->m_Core.Team(Player, TEAM_SUPER);
+	EXPECT_FALSE(pCharacter->CanCollide(Player));
+	EXPECT_FALSE(pCharacter->Teams()->m_Core.CanKeepHook(Ghost, Player));
+	EXPECT_EQ(pCharacter->SwitchTeam(), NUM_DDRACE_TEAMS + Ghost);
 
 	m_pServer->m_aClients[Ghost].m_DiscordAuthLevel = AUTHED_NO;
 	EXPECT_FALSE(m_pServer->CanSeePlayer(Moderator, Ghost));

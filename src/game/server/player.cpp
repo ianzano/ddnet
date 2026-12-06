@@ -238,7 +238,10 @@ void CPlayer::Tick()
 
 		char aBuf[512];
 		str_format(aBuf, sizeof(aBuf), "'%s' would have timed out, but can use timeout protection now", Server()->ClientName(m_ClientId));
-		GameServer()->SendChat(-1, TEAM_ALL, aBuf);
+		//<schnupp>
+		if(!Server()->IsGhost(m_ClientId))
+			GameServer()->SendChat(-1, TEAM_ALL, aBuf);
+		//</schnupp>
 		Server()->ResetNetErrorString(m_ClientId);
 	}
 
@@ -749,10 +752,7 @@ void CPlayer::SetTeam(int Team, bool DoChatMsg)
 {
 	//<schnupp>
 	if(Server()->IsGhost(m_ClientId))
-	{
-		Team = TEAM_SPECTATORS;
 		DoChatMsg = false;
-	}
 	KillCharacter(WEAPON_GAME, !Server()->IsGhost(m_ClientId));
 	//</schnupp>
 
@@ -829,10 +829,6 @@ bool CPlayer::SetTimerType(int TimerType)
 
 void CPlayer::TryRespawn()
 {
-	//<schnupp>
-	if(Server()->IsGhost(m_ClientId))
-		return;
-	//</schnupp>
 	vec2 SpawnPos;
 
 	if(!GameServer()->m_pController->CanSpawn(m_Team, &SpawnPos, m_ClientId))

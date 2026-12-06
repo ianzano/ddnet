@@ -47,8 +47,19 @@ void CEventHandler::Clear()
 
 void CEventHandler::Snap(int SnappingClient)
 {
+	//<schnupp>
+	CClientMask Ghosts;
+	if(SnappingClient == SERVER_DEMO_CLIENT)
+		for(int ClientId = 0; ClientId < MAX_CLIENTS; ++ClientId)
+			if(GameServer()->Server()->IsGhost(ClientId))
+				Ghosts.set(ClientId);
+	//</schnupp>
 	for(int i = 0; i < m_NumEvents; i++)
 	{
+		//<schnupp>
+		if(Ghosts.any() && m_aClientMasks[i].any() && (m_aClientMasks[i] & ~Ghosts).none())
+			continue;
+		//</schnupp>
 		if(SnappingClient == SERVER_DEMO_CLIENT || m_aClientMasks[i].test(SnappingClient))
 		{
 			CNetEvent_Common *pEvent = (CNetEvent_Common *)&m_aData[m_aOffsets[i]];

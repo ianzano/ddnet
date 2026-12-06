@@ -72,7 +72,9 @@ void CGun::Fire()
 		}
 		// If the turret is disabled for the target's team, the turret will not fire
 		if(m_Layer == LAYER_SWITCH && m_Number > 0 &&
-			!Switchers()[m_Number].m_aStatus[TargetTeam])
+			//<schnupp>
+			!Switchers()[m_Number].m_aStatus[pTarget->SwitchTeam()])
+			//</schnupp>
 		{
 			continue;
 		}
@@ -163,7 +165,9 @@ void CGun::Snap(int SnappingClient)
 
 		int Tick = (Server()->Tick() % Server()->TickSpeed()) % 11;
 		if(pChar && m_Layer == LAYER_SWITCH && m_Number > 0 &&
-			!Switchers()[m_Number].m_aStatus[pChar->Team()] && (!Tick))
+			//<schnupp>
+			!Switchers()[m_Number].m_aStatus[pChar->SwitchTeam()] && (!Tick))
+			//</schnupp>
 			return;
 
 		StartTick = m_EvalTick;

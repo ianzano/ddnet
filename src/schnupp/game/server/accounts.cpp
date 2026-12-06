@@ -18,6 +18,7 @@
 #include <game/server/gamecontroller.h>
 #include <game/server/player.h>
 #include <game/server/score.h>
+#include <game/server/teams.h>
 
 #include <algorithm>
 #include <string_view>
@@ -158,19 +159,34 @@ void CAccounts::ApplyGhost(CGameContext &Game, int ClientId, bool Enabled)
 	if(m_Server.IsGhost(ClientId) == Enabled)
 		return;
 
+	CPlayer *pPlayer = Game.m_apPlayers[ClientId];
+	const bool Ingame = pPlayer && m_Server.ClientIngame(ClientId);
+	if(Ingame && !Enabled)
+		pPlayer->KillCharacter(WEAPON_GAME, false);
+	if(Ingame)
+		Game.m_World.RemoveEntitiesFromPlayers(&ClientId, 1);
+
 	m_Server.SetGhost(ClientId, Enabled);
-	if(!Enabled || !m_Server.ClientIngame(ClientId) || !Game.m_apPlayers[ClientId])
+	CGameTeams &Teams = Game.m_pController->Teams();
+	Teams.SetGhost(ClientId, Enabled);
+	if(!Enabled)
+	{
+		if(Ingame)
+			pPlayer->Respawn();
+		return;
+	}
+
+	if(!Ingame)
 		return;
 
-	CPlayer &Player = *Game.m_apPlayers[ClientId];
-	Player.m_Moderating = false;
-	Player.m_LastWhisperTo = -1;
+	pPlayer->m_Moderating = false;
+	pPlayer->m_LastWhisperTo = -1;
 	Game.m_VoteUpdate = true;
 	if(Game.m_VoteCloseTime && Game.m_VoteCreator == ClientId)
 		Game.EndVote();
-	if(Player.GetTeam() != TEAM_SPECTATORS)
-		Player.SetTeam(TEAM_SPECTATORS, false);
-	Game.m_World.RemoveEntitiesFromPlayers(&ClientId, 1);
+	pPlayer->SetTeam(TEAM_GAME, false);
+	Teams.SetForceCharacterTeam(ClientId, g_Config.m_SvTeam == SV_TEAM_FORCED_SOLO ? ClientId : TEAM_FLOCK);
+	pPlayer->Respawn();
 }
 
 void CAccounts::FinishGhostWrites(CGameContext &Game)

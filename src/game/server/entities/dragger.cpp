@@ -86,7 +86,9 @@ void CDragger::LookForPlayersToDrag()
 		}
 		// If the dragger is disabled for the target's team, no dragger beam will be generated
 		if(m_Layer == LAYER_SWITCH && m_Number > 0 &&
-			!Switchers()[m_Number].m_aStatus[TargetTeam])
+			//<schnupp>
+			!Switchers()[m_Number].m_aStatus[pTarget->SwitchTeam()])
+			//</schnupp>
 		{
 			continue;
 		}
@@ -220,7 +222,9 @@ void CDragger::Snap(int SnappingClient)
 
 		int Tick = (Server()->Tick() % Server()->TickSpeed()) % 11;
 		if(pChar && m_Layer == LAYER_SWITCH && m_Number > 0 &&
-			!Switchers()[m_Number].m_aStatus[pChar->Team()] && !Tick)
+			//<schnupp>
+			!Switchers()[m_Number].m_aStatus[pChar->SwitchTeam()] && !Tick)
+			//</schnupp>
 			return;
 
 		StartTick = m_EvalTick;

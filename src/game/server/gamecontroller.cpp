@@ -403,8 +403,9 @@ void IGameController::OnPlayerConnect(CPlayer *pPlayer)
 {
 	int ClientId = pPlayer->GetCid();
 	//<schnupp>
-	if(Server()->IsGhost(ClientId) && pPlayer->GetTeam() != TEAM_SPECTATORS)
-		pPlayer->SetTeam(TEAM_SPECTATORS, false);
+	Teams().SetGhost(ClientId, Server()->IsGhost(ClientId));
+	if(Server()->IsGhost(ClientId) && pPlayer->GetTeam() == TEAM_SPECTATORS)
+		pPlayer->SetTeam(TEAM_GAME, false);
 	//</schnupp>
 	pPlayer->Respawn();
 
@@ -518,7 +519,13 @@ int IGameController::OnCharacterDeath(class CCharacter *pVictim, class CPlayer *
 void IGameController::OnCharacterSpawn(class CCharacter *pChr)
 {
 	pChr->SetTeams(&Teams());
-	Teams().OnCharacterSpawn(pChr->GetPlayer()->GetCid());
+	//<schnupp>
+	const int ClientId = pChr->GetPlayer()->GetCid();
+	const bool Ghost = Server()->IsGhost(ClientId);
+	Teams().SetGhost(ClientId, Ghost);
+	if(!Ghost)
+		Teams().OnCharacterSpawn(ClientId);
+	//</schnupp>
 
 	// default health
 	pChr->IncreaseHealth(10);
@@ -704,12 +711,8 @@ int IGameController::GetAutoTeam(int NotThisId)
 bool IGameController::CanJoinTeam(int Team, int NotThisId, char *pErrorReason, int ErrorReasonSize)
 {
 	//<schnupp>
-	if(Team != TEAM_SPECTATORS && Server()->IsGhost(NotThisId))
-	{
-		if(pErrorReason)
-			str_copy(pErrorReason, "Ghost mode is active.", ErrorReasonSize);
-		return false;
-	}
+	if(Server()->IsGhost(NotThisId))
+		return true;
 	//</schnupp>
 	const CPlayer *pPlayer = GameServer()->m_apPlayers[NotThisId];
 	if(pPlayer && pPlayer->IsPaused())
@@ -724,7 +727,9 @@ bool IGameController::CanJoinTeam(int Team, int NotThisId, char *pErrorReason, i
 	int aNumplayers[2] = {0, 0};
 	for(int i = 0; i < MAX_CLIENTS; i++)
 	{
-		if(GameServer()->m_apPlayers[i] && i != NotThisId)
+		//<schnupp>
+		if(GameServer()->m_apPlayers[i] && i != NotThisId && !Server()->IsGhost(i))
+		//</schnupp>
 		{
 			if(GameServer()->m_apPlayers[i]->GetTeam() >= TEAM_RED && GameServer()->m_apPlayers[i]->GetTeam() <= TEAM_BLUE)
 				aNumplayers[GameServer()->m_apPlayers[i]->GetTeam()]++;
@@ -750,8 +755,8 @@ CClientMask IGameController::GetMaskForPlayerWorldEvent(int Asker, int ExceptId)
 void IGameController::DoTeamChange(CPlayer *pPlayer, int Team, bool DoChatMsg)
 {
 	//<schnupp>
-	if(Team != TEAM_SPECTATORS && Server()->IsGhost(pPlayer->GetCid()))
-		return;
+	if(Server()->IsGhost(pPlayer->GetCid()))
+		DoChatMsg = false;
 	//</schnupp>
 	if(!IsValidTeam(Team))
 		return;

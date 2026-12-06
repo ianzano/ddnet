@@ -31,7 +31,7 @@ An administrator can run `ghost <username> 1` in RCON to enable ghost mode for a
 
 Enabling ghost mode for an online player sends the usual disconnect message. Disabling it sends the usual join message.
 
-An IP login to a ghost account is silent. When a guest signs into a ghost account with `/login`, the guest appears to leave the game. Ghosts spectate without a tee, player chat or vote participation. They are excluded from the public server list. Regular players cannot find them through the scoreboard, player lists or name completion. Moderators can see ghosts below administrator level once the ghost's staff role has been resolved. Administrators can see ghosts in-game.
+An IP login to a ghost account is silent. When a guest signs into a ghost account with `/login`, the guest appears to leave the game. Ghosts spawn with their own tee and switch state. They can run the map without interacting with other tees or recording ranked times. Player chat and voting are disabled in ghost mode. Ghosts are excluded from the public server list. Regular players cannot find them through the scoreboard, player lists or name completion. Moderators can see ghosts below administrator level once the ghost's staff role has been resolved. Administrators can see ghosts in-game.
 
 ## Discord staff access
 

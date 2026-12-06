@@ -52,7 +52,9 @@ void CDraggerBeam::Tick()
 	if(Server()->Tick() % (int)(Server()->TickSpeed() * 0.15f) == 0)
 	{
 		if(m_Layer == LAYER_SWITCH && m_Number > 0 &&
-			!Switchers()[m_Number].m_aStatus[pTarget->Team()])
+			//<schnupp>
+			!Switchers()[m_Number].m_aStatus[pTarget->SwitchTeam()])
+			//</schnupp>
 		{
 			Reset();
 			return;

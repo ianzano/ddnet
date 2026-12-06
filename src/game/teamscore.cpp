@@ -28,6 +28,10 @@ void CTeamsCore::Team(int ClientId, int Team)
 
 bool CTeamsCore::CanKeepHook(int ClientId1, int ClientId2) const
 {
+	//<schnupp>
+	if(GhostsIsolated(ClientId1, ClientId2))
+		return false;
+	//</schnupp>
 	if(m_aTeam[ClientId1] == TeamSuper() || m_aTeam[ClientId2] == TeamSuper() || ClientId1 == ClientId2)
 		return true;
 	return m_aTeam[ClientId1] == m_aTeam[ClientId2];
@@ -35,6 +39,10 @@ bool CTeamsCore::CanKeepHook(int ClientId1, int ClientId2) const
 
 bool CTeamsCore::CanCollide(int ClientId1, int ClientId2) const
 {
+	//<schnupp>
+	if(GhostsIsolated(ClientId1, ClientId2))
+		return false;
+	//</schnupp>
 	if(m_aTeam[ClientId1] == TeamSuper() || m_aTeam[ClientId2] == TeamSuper() || ClientId1 == ClientId2)
 		return true;
 	if(m_aIsSolo[ClientId1] || m_aIsSolo[ClientId2])
@@ -53,6 +61,9 @@ void CTeamsCore::Reset()
 		else
 			m_aTeam[i] = TEAM_FLOCK;
 		m_aIsSolo[i] = false;
+		//<schnupp>
+		m_aGhost[i] = false;
+		//</schnupp>
 	}
 }
 
@@ -66,5 +77,7 @@ bool CTeamsCore::GetSolo(int ClientId) const
 {
 	if(ClientId < 0 || ClientId >= MAX_CLIENTS)
 		return false;
-	return m_aIsSolo[ClientId];
+	//<schnupp>
+	return m_aIsSolo[ClientId] || IsGhost(ClientId);
+	//</schnupp>
 }

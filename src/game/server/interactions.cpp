@@ -57,6 +57,10 @@ void CInteractions::FillOwnerDisconnected()
 
 bool CInteractions::CanSee(const CGameContext *pGameServer, int ClientId) const
 {
+	//<schnupp>
+	if(!pGameServer->Server()->CanSeePlayer(ClientId, m_OwnerId))
+		return false;
+	//</schnupp>
 	const CPlayer *pPlayer = GetPlayer(pGameServer, ClientId);
 	if(!pPlayer)
 		return false; // Player doesn't exist

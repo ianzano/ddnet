@@ -103,6 +103,22 @@ void CProjectile::Tick()
 
 	if(pOwnerChar ? !pOwnerChar->GrenadeHitDisabled() : g_Config.m_SvHit)
 		pTargetChr = GameServer()->m_World.IntersectCharacter(PrevPos, ColPos, m_Freeze ? 1.0f : 6.0f, ColPos, pOwnerChar, m_Owner);
+	//<schnupp>
+	if(m_Owner == -1 && m_Freeze)
+	{
+		for(int ClientId = 0; ClientId < MAX_CLIENTS; ++ClientId)
+		{
+			if(!Server()->IsGhost(ClientId))
+				continue;
+			CCharacter *pGhost = GameServer()->GetPlayerChar(ClientId);
+			if(!pGhost || (m_Layer == LAYER_SWITCH && (m_Number <= 0 || !Switchers()[m_Number].m_aStatus[pGhost->SwitchTeam()])))
+				continue;
+			vec2 Intersection;
+			if(GameWorld()->IntersectCharacter(PrevPos, ColPos, 1.0f, Intersection, nullptr, -1, pGhost))
+				pGhost->Freeze();
+		}
+	}
+	//</schnupp>
 
 	if(m_LifeSpan > -1)
 		m_LifeSpan--;
@@ -150,8 +166,11 @@ void CProjectile::Tick()
 			for(int i = 0; i < Num; ++i)
 			{
 				auto *pChr = static_cast<CCharacter *>(apEnts[i]);
-				if(pChr && (m_Layer != LAYER_SWITCH || (m_Layer == LAYER_SWITCH && m_Number > 0 && Switchers()[m_Number].m_aStatus[pChr->Team()])))
+				//<schnupp>
+				if(pChr && (m_Owner == -1 || pChr->CanCollide(m_Owner)) &&
+					(m_Layer != LAYER_SWITCH || (m_Number > 0 && Switchers()[m_Number].m_aStatus[pChr->SwitchTeam()])))
 					pChr->Freeze();
+				//</schnupp>
 			}
 		}
 		else if(pTargetChr)
@@ -375,7 +394,9 @@ void CProjectile::Snap(int SnappingClient)
 	{
 		CCharacter *pSnapChar = GameServer()->GetPlayerChar(SnappingClient);
 		int Tick = (Server()->Tick() % Server()->TickSpeed()) % ((m_Explosive) ? 6 : 20);
-		if(pSnapChar && pSnapChar->IsAlive() && (m_Layer == LAYER_SWITCH && m_Number > 0 && !Switchers()[m_Number].m_aStatus[pSnapChar->Team()] && (!Tick)))
+		//<schnupp>
+		if(pSnapChar && pSnapChar->IsAlive() && (m_Layer == LAYER_SWITCH && m_Number > 0 && !Switchers()[m_Number].m_aStatus[pSnapChar->SwitchTeam()] && (!Tick)))
+		//</schnupp>
 			return;
 	}
 

@@ -26,8 +26,17 @@ class CTeamsCore
 {
 	int m_aTeam[MAX_CLIENTS];
 	bool m_aIsSolo[MAX_CLIENTS];
+	//<schnupp>
+	bool m_aGhost[MAX_CLIENTS]{};
+	//</schnupp>
 
 public:
+	//<schnupp>
+	void SetGhost(int ClientId, bool Ghost) { m_aGhost[ClientId] = Ghost; }
+	bool IsGhost(int ClientId) const { return ClientId >= 0 && ClientId < MAX_CLIENTS && m_aGhost[ClientId]; }
+	bool GhostsIsolated(int A, int B) const { return A != B && (IsGhost(A) || IsGhost(B)); }
+	int SwitchTeam(int ClientId) const { return IsGhost(ClientId) ? NUM_DDRACE_TEAMS + ClientId : Team(ClientId); }
+	//</schnupp>
 	int m_NumDDRaceTeams;
 
 	CTeamsCore();

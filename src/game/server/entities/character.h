@@ -218,6 +218,9 @@ public:
 	bool m_AccountRankedTeam = false;
 	//</schnupp>
 	int Team();
+	//<schnupp>
+	int SwitchTeam();
+	//</schnupp>
 	bool CanCollide(int ClientId) override;
 	bool SameTeam(int ClientId);
 	void StopRecording();

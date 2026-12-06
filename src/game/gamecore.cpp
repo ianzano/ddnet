@@ -355,8 +355,11 @@ void CCharacterCore::Tick(bool UseInput, bool DoDeferredTick)
 			for(int i = 0; i < MAX_CLIENTS; i++)
 			{
 				CCharacterCore *pCharCore = m_pWorld->m_apCharacters[i];
-				if(!pCharCore || pCharCore == this || (!(m_Super || pCharCore->m_Super) && ((m_Id != -1 && !m_pTeams->CanCollide(i, m_Id)) || pCharCore->m_Solo || m_Solo)))
+				//<schnupp>
+				if(!pCharCore || pCharCore == this || (m_Id != -1 && m_pTeams->GhostsIsolated(i, m_Id)) ||
+					(!(m_Super || pCharCore->m_Super) && ((m_Id != -1 && !m_pTeams->CanCollide(i, m_Id)) || pCharCore->m_Solo || m_Solo)))
 					continue;
+				//</schnupp>
 
 				vec2 ClosestPoint;
 				if(closest_point_on_line(m_HookPos, NewPos, pCharCore->m_Pos, ClosestPoint))
@@ -582,8 +585,11 @@ void CCharacterCore::Move()
 				const CCharacterCore *pCharCore = m_pWorld->m_apCharacters[ClientId];
 				if(!pCharCore || pCharCore == this)
 					continue;
-				if((!(pCharCore->m_Super || m_Super) && (m_Solo || pCharCore->m_Solo || pCharCore->m_CollisionDisabled || (m_Id != -1 && !m_pTeams->CanCollide(m_Id, ClientId)))))
+				//<schnupp>
+				if((m_Id != -1 && m_pTeams->GhostsIsolated(m_Id, ClientId)) ||
+					(!(pCharCore->m_Super || m_Super) && (m_Solo || pCharCore->m_Solo || pCharCore->m_CollisionDisabled || (m_Id != -1 && !m_pTeams->CanCollide(m_Id, ClientId)))))
 					continue;
+				//</schnupp>
 				apColliders[NumColliders++] = pCharCore;
 			}
 
@@ -750,7 +756,9 @@ bool CCharacterCore::IsSwitchActiveCb(unsigned char Number, void *pUser)
 	CCharacterCore *pThis = (CCharacterCore *)pUser;
 	if(pThis->m_pWorld && !pThis->m_pWorld->m_vSwitchers.empty())
 		if(pThis->m_Id != -1 && pThis->m_pTeams->Team(pThis->m_Id) != pThis->m_pTeams->TeamSuper())
-			return pThis->m_pWorld->m_vSwitchers[Number].m_aStatus[pThis->m_pTeams->Team(pThis->m_Id)];
+			//<schnupp>
+			return pThis->m_pWorld->m_vSwitchers[Number].m_aStatus[pThis->m_pTeams->SwitchTeam(pThis->m_Id)];
+			//</schnupp>
 	return false;
 }
 
@@ -764,7 +772,9 @@ void CWorldCore::InitSwitchers(int HighestSwitchNumber)
 	for(auto &Switcher : m_vSwitchers)
 	{
 		Switcher.m_Initial = true;
-		for(int j = 0; j < NUM_DDRACE_TEAMS; j++)
+		//<schnupp>
+		for(int j = 0; j < SSwitchers::NUM_STATES; j++)
+		//</schnupp>
 		{
 			Switcher.m_aStatus[j] = true;
 			Switcher.m_aEndTick[j] = 0;

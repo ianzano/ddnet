@@ -138,11 +138,16 @@ enum
 
 struct SSwitchers
 {
-	bool m_aStatus[NUM_DDRACE_TEAMS];
+	//<schnupp>
+	static constexpr int NUM_STATES = NUM_DDRACE_TEAMS + MAX_CLIENTS;
+	bool m_aStatus[NUM_STATES];
+	//</schnupp>
 	bool m_Initial;
-	int m_aEndTick[NUM_DDRACE_TEAMS];
-	int m_aType[NUM_DDRACE_TEAMS];
-	int m_aLastUpdateTick[NUM_DDRACE_TEAMS];
+	//<schnupp>
+	int m_aEndTick[NUM_STATES];
+	int m_aType[NUM_STATES];
+	int m_aLastUpdateTick[NUM_STATES];
+	//</schnupp>
 };
 
 class CWorldCore

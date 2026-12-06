@@ -172,6 +172,12 @@ void CGameWorld::Snap(int SnappingClient)
 		CEntityIterator Iterator(this, m_apFirstEntityTypes[i]);
 		while(CEntity *pEnt = Iterator.Next())
 		{
+			//<schnupp>
+			const int Owner = pEnt->GetOwnerId();
+			if(GameServer()->Server()->IsGhost(Owner) &&
+				(SnappingClient == SERVER_DEMO_CLIENT || !GameServer()->Server()->CanSeePlayer(SnappingClient, Owner)))
+				continue;
+			//</schnupp>
 			pEnt->Snap(SnappingClient);
 		}
 	}
@@ -357,6 +363,12 @@ CEntity *CGameWorld::IntersectEntity(vec2 Pos0, vec2 Pos1, float Radius, int Typ
 		if(pThisOnly && pEntity != pThisOnly)
 			continue;
 
+		//<schnupp>
+		// Ghosts cannot stop a shared map projectile or trigger its explosion for everyone else.
+		if(Type == ENTTYPE_CHARACTER && CollideWith == -1 && !pThisOnly &&
+			GameServer()->Server()->IsGhost(static_cast<CCharacter *>(pEntity)->Core()->m_Id))
+			continue;
+		//</schnupp>
 		if(CollideWith != -1 && !pEntity->CanCollide(CollideWith))
 			continue;
 

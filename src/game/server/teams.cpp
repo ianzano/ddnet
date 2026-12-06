@@ -87,6 +87,18 @@ void CGameTeams::ResetSwitchers(int Team)
 	}
 }
 
+//<schnupp>
+void CGameTeams::SetGhost(int ClientId, bool Enabled)
+{
+	if(m_Core.IsGhost(ClientId) == Enabled)
+		return;
+
+	m_Core.SetGhost(ClientId, Enabled);
+	if(Enabled)
+		ResetSwitchers(m_Core.SwitchTeam(ClientId));
+}
+//</schnupp>
+
 void CGameTeams::OnCharacterStart(int ClientId)
 {
 	int Tick = Server()->Tick();
@@ -545,7 +557,9 @@ int CGameTeams::TeamSize(int Team) const
 	int Count = 0;
 
 	for(int i = 0; i < MAX_CLIENTS; ++i)
-		if(m_Core.Team(i) == Team)
+		//<schnupp>
+		if(m_Core.Team(i) == Team && !m_Core.IsGhost(i))
+		//</schnupp>
 			Count++;
 
 	return Count;
@@ -561,7 +575,9 @@ void CGameTeams::KillTeam(int Team, int NewStrongId, int ExceptId)
 	CClientMask KilledMask;
 	for(int i = 0; i < MAX_CLIENTS; i++)
 	{
-		if(m_Core.Team(i) == Team && GameServer()->m_apPlayers[i])
+		//<schnupp>
+		if(m_Core.Team(i) == Team && GameServer()->m_apPlayers[i] && !m_Core.IsGhost(i))
+		//</schnupp>
 		{
 			GameServer()->m_apPlayers[i]->m_VotedForPractice = false;
 			if(i != ExceptId)
@@ -626,6 +642,16 @@ bool CGameTeams::TeamFinished(int Team)
 
 CClientMask CGameTeams::TeamMask(int Team, int ExceptId, int Asker, int VersionFlags)
 {
+	//<schnupp>
+	if(Server()->IsGhost(Asker))
+	{
+		const int ClientVersionFlag = Server()->IsSixup(Asker) ? CGameContext::FLAG_SIXUP : CGameContext::FLAG_SIX;
+		CClientMask Mask;
+		if(Asker != ExceptId && (VersionFlags & ClientVersionFlag))
+			Mask.set(Asker);
+		return Mask;
+	}
+	//</schnupp>
 	if(Team == TEAM_SUPER)
 	{
 		if(ExceptId == -1)

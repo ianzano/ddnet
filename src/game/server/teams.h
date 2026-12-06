@@ -86,6 +86,9 @@ public:
 	void OnCharacterStart(int ClientId);
 	void OnCharacterFinish(int ClientId);
 	void OnCharacterSpawn(int ClientId);
+	//<schnupp>
+	void SetGhost(int ClientId, bool Enabled);
+	//</schnupp>
 	void OnCharacterDeath(int ClientId, int Weapon);
 	void Tick();
 
