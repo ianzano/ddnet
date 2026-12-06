@@ -19,6 +19,11 @@
 #include <game/server/interactions.h>
 #include <game/team_state.h>
 
+//<schnupp>
+#include <schnupp/game/server/accounts.h>
+
+#include <array>
+//</schnupp>
 #include <bitset>
 
 CGameTeams::CGameTeams(CGameContext *pGameContext) :
@@ -101,6 +106,10 @@ void CGameTeams::OnCharacterStart(int ClientId)
 		m_aTeeStarted[ClientId] = true;
 		pStartingChar->m_DDRaceState = ERaceState::STARTED;
 		pStartingChar->m_StartTime = Tick;
+		//<schnupp>
+		pStartingChar->m_AccountRankedRun = GameServer()->Accounts().LoggedIn(ClientId);
+		pStartingChar->m_AccountRankedTeam = false;
+		//</schnupp>
 		return;
 	}
 	bool Waiting = false;
@@ -164,6 +173,10 @@ void CGameTeams::OnCharacterStart(int ClientId)
 			NumPlayers == 1 ? "" : "s");
 
 		bool First = true;
+		//<schnupp>
+		bool RankedTeam = true;
+		std::array<CCharacter *, MAX_CLIENTS> apStartingTeam{};
+		//</schnupp>
 
 		for(int i = 0; i < MAX_CLIENTS; ++i)
 		{
@@ -176,6 +189,16 @@ void CGameTeams::OnCharacterStart(int ClientId)
 					SetDDRaceState(pPlayer, ERaceState::STARTED);
 					SetStartTime(pPlayer, Tick);
 
+					//<schnupp>
+					const bool LoggedIn = GameServer()->Accounts().LoggedIn(i);
+					RankedTeam &= LoggedIn;
+					if(CCharacter *pChar = pPlayer->GetCharacter())
+					{
+						pChar->m_AccountRankedRun = LoggedIn;
+						apStartingTeam[i] = pChar;
+					}
+					//</schnupp>
+
 					if(First)
 						First = false;
 					else
@@ -185,6 +208,14 @@ void CGameTeams::OnCharacterStart(int ClientId)
 				}
 			}
 		}
+
+		//<schnupp>
+		for(CCharacter *pChar : apStartingTeam)
+		{
+			if(pChar)
+				pChar->m_AccountRankedTeam = RankedTeam;
+		}
+		//</schnupp>
 
 		if(g_Config.m_SvTeam != SV_TEAM_FORCED_SOLO && g_Config.m_SvMaxTeamSize != 2 && g_Config.m_SvPauseable)
 		{
@@ -805,10 +836,17 @@ float *CGameTeams::GetCurrentTimeCp(CPlayer *Player)
 void CGameTeams::OnTeamFinish(int Team, CPlayer **Players, unsigned int Size, int TimeTicks, const char *pTimestamp)
 {
 	int aPlayerCids[MAX_CLIENTS];
+	//<schnupp>
+	bool RankedTeam = true;
+	//</schnupp>
 
 	for(unsigned int i = 0; i < Size; i++)
 	{
 		aPlayerCids[i] = Players[i]->GetCid();
+		//<schnupp>
+		const CCharacter *pChar = Players[i]->GetCharacter();
+		RankedTeam &= pChar && pChar->m_AccountRankedTeam && GameServer()->Accounts().LoggedIn(aPlayerCids[i]);
+		//</schnupp>
 
 		if(g_Config.m_SvRejoinTeam0 && g_Config.m_SvTeam != SV_TEAM_FORCED_SOLO && (!IsValidTeamNumber(m_Core.Team(Players[i]->GetCid())) || !m_aTeamLocked[m_Core.Team(Players[i]->GetCid())]))
 		{
@@ -820,7 +858,9 @@ void CGameTeams::OnTeamFinish(int Team, CPlayer **Players, unsigned int Size, in
 		}
 	}
 
-	if(Size >= (unsigned int)g_Config.m_SvMinTeamSize)
+	//<schnupp>
+	if(RankedTeam && Size >= (unsigned int)g_Config.m_SvMinTeamSize)
+	//</schnupp>
 		GameServer()->Score()->SaveTeamScore(Team, aPlayerCids, Size, TimeTicks, pTimestamp);
 }
 
@@ -846,6 +886,20 @@ void CGameTeams::OnFinish(CPlayer *pPlayer, int TimeTicks, const char *pTimestam
 		GameServer()->SendChatTarget(ClientId, aBuf, CGameContext::FLAG_SIX);
 	else
 		GameServer()->SendChat(-1, TEAM_ALL, aBuf, -1., CGameContext::FLAG_SIX);
+
+	//<schnupp>
+	CCharacter *pChar = pPlayer->GetCharacter();
+	if(!pChar)
+		return;
+	if(!pChar->m_AccountRankedRun || !GameServer()->Accounts().LoggedIn(ClientId))
+	{
+		GameServer()->SendFinish(ClientId, Time, std::nullopt, false);
+		GameServer()->SendChatTarget(ClientId, "Unranked finish. Rankings require an account at the start of the run.");
+		SetDDRaceState(pPlayer, ERaceState::FINISHED);
+		GameServer()->CreateFinishEffect(pChar->m_Pos, pChar->TeamMask());
+		return;
+	}
+	//</schnupp>
 
 	float Diff = absolute(Time - pData->m_BestTime.value_or(0.0f));
 
@@ -893,7 +947,9 @@ void CGameTeams::OnFinish(CPlayer *pPlayer, int TimeTicks, const char *pTimestam
 		pData->m_RecordFinishTime = Time;
 	}
 
-	GameServer()->SendFinish(ClientId, Time, pData->m_BestTime);
+	//<schnupp>
+	GameServer()->SendFinish(ClientId, Time, pData->m_BestTime, true);
+	//</schnupp>
 	bool CallSaveScore = g_Config.m_SvSaveWorseScores;
 	bool NeedToSendNewPersonalRecord = false;
 	if(!pData->m_BestTime || Time < pData->m_BestTime)
@@ -948,9 +1004,10 @@ void CGameTeams::OnFinish(CPlayer *pPlayer, int TimeTicks, const char *pTimestam
 		Server()->SetClientScore(ClientId, TTime);
 	}
 
+	//<schnupp>
 	// Confetti
-	CCharacter *pChar = pPlayer->GetCharacter();
 	m_pGameContext->CreateFinishEffect(pChar->m_Pos, pChar->TeamMask());
+	//</schnupp>
 }
 
 CCharacter *CGameTeams::Character(int ClientId)
@@ -1075,8 +1132,21 @@ void CGameTeams::SwapTeamCharacters(CPlayer *pPrimaryPlayer, CPlayer *pTargetPla
 	CSaveTee SecondarySavedTee;
 	SecondarySavedTee.Save(pTargetPlayer->GetCharacter());
 
+	//<schnupp>
+	CCharacter *pPrimary = pPrimaryPlayer->GetCharacter();
+	CCharacter *pTarget = pTargetPlayer->GetCharacter();
+	const bool SharedRun = Team >= 1 && !m_aTeamFlock[Team];
+	const bool RankedPrimary = pPrimary->m_AccountRankedRun && (SharedRun || pTarget->m_AccountRankedRun);
+	const bool RankedTarget = pTarget->m_AccountRankedRun && (SharedRun || pPrimary->m_AccountRankedRun);
+	const bool RankedTeam = pPrimary->m_AccountRankedTeam && pTarget->m_AccountRankedTeam;
+	//</schnupp>
 	PrimarySavedTee.Load(pTargetPlayer->GetCharacter());
 	SecondarySavedTee.Load(pPrimaryPlayer->GetCharacter());
+	//<schnupp>
+	pPrimary->m_AccountRankedRun = RankedPrimary;
+	pTarget->m_AccountRankedRun = RankedTarget;
+	pPrimary->m_AccountRankedTeam = pTarget->m_AccountRankedTeam = RankedTeam;
+	//</schnupp>
 
 	if(Team >= 1 && !m_aTeamFlock[Team])
 	{

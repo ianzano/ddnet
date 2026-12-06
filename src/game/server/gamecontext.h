@@ -116,6 +116,7 @@ class CGameContext : public IGameServer
 	IServer *m_pServer;
 	//<schnupp>
 	class CDiscordChatBridge *m_pDiscordChatBridge = nullptr;
+	class CAccounts *m_pAccounts = nullptr;
 	//</schnupp>
 	IConfigManager *m_pConfigManager;
 	CConfig *m_pConfig;
@@ -676,7 +677,10 @@ public:
 	bool IsRunningKickOrSpecVote(int ClientId) const;
 
 	void SendRecord(int ClientId);
-	void SendFinish(int ClientId, float Time, std::optional<float> PreviousBestTime);
+	//<schnupp>
+	CAccounts &Accounts() const { return *m_pAccounts; }
+	void SendFinish(int ClientId, float Time, std::optional<float> PreviousBestTime, bool Ranked);
+	//</schnupp>
 	void SendSaveCode(int Team, int TeamSize, int State, const char *pError, const char *pSaveRequester, const char *pServerName, const char *pGeneratedCode, const char *pCode);
 	// `pRole` being `nullptr` signifies logout.
 	void OnSetAuthed(int ClientId, CRconRole *pRole) override;

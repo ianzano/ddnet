@@ -13,9 +13,9 @@ schnupp_discord_bot_token "BOT_TOKEN"
 # schnupp_discord_server_name "DDNet Server"
 ```
 
-The webhook URL enables DDNet → Discord. The bot token enables Discord → DDNet using the webhook's channel. Set the numeric channel ID explicitly if you want to read a different channel or run the bridge without an outgoing webhook.
+The webhook URL enables DDNet → Discord. The bot token opens a Discord Gateway connection for account DMs. The Gateway also relays chat from the webhook's channel or the channel set by `schnupp_discord_channel_id`. An explicit channel ID allows incoming chat with only the bot token.
 
-Keep the config file containing the webhook URL and bot token out of version control. Invite the bot to the Discord server, give it **View Channel** and **Read Message History** in the bridged channel, and enable **Message Content Intent** on the application's Bot page.
+Keep the config file containing the webhook URL and bot token out of version control. Invite the bot to the Discord server, give it **View Channel** in the bridged channel, and enable **Message Content Intent** on the application's Bot page. If Discord denies that intent, the server reconnects with account DMs enabled. Restart after enabling the intent to restore the channel relay.
 
 Public DDNet chat appears in Discord under the player's in-game name. The bridge points Discord directly at the player's PNG in the [DDNet community skin directory](https://ddnet.org/skins/skin/community/). These PNGs are raw sprite sheets, so Discord's circular crop may show individual skin parts. Local-only skins need a PNG at the selected HTTPS directory to display. Set `schnupp_discord_avatar_base_url ""` to use the webhook's configured avatar instead. Remove `schnupp_discord_avatar_channel_id` from older configs.
 
@@ -23,4 +23,4 @@ Public server notices appear in italics under `schnupp_discord_server_name`. The
 
 Discord text appears in the original client's player chat as `Name: message`. The bridge puts the Discord display name in the virtual player's name field and shortens it to DDNet's name limit. When no client slot is free, the server uses system chat. Players who turn on `/dnd` do not receive the relay. The server logs which channel it is reading and reports token, channel permission, and message content problems.
 
-The bot checks the channel about every two seconds and starts from the newest message when the server starts. Delivery is best effort. A poll reads up to 100 recent messages, and the queues are bounded so bursts and outages cannot build an unlimited backlog.
+DDNet receives new messages through Gateway events and resumes the session after a connection loss when Discord allows it. Relay queues are bounded. See [DDNet accounts](accounts.md) for DM verification.

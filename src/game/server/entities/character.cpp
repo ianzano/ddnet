@@ -2503,6 +2503,10 @@ void CCharacter::DDRaceInit()
 {
 	m_Paused = false;
 	m_DDRaceState = ERaceState::NONE;
+	//<schnupp>
+	m_AccountRankedRun = false;
+	m_AccountRankedTeam = false;
+	//</schnupp>
 	m_PrevPos = m_Pos;
 	std::fill(std::begin(m_aSetSavePos), std::end(m_aSetSavePos), false);
 	m_LastBroadcast = 0;
@@ -2566,12 +2570,20 @@ bool CCharacter::Rescue()
 		m_LastRescue = Server()->Tick();
 		int StartTime = m_StartTime;
 		ERaceState DDRaceState = m_DDRaceState;
+	//<schnupp>
+	const bool RankedRun = m_AccountRankedRun;
+	const bool RankedTeam = m_AccountRankedTeam;
+	//</schnupp>
 		m_aRescueTee[GetPlayer()->m_RescueMode].Load(this);
 		// Don't load these from saved tee:
 		m_Core.m_Vel = vec2(0, 0);
 		m_Core.m_HookState = HOOK_IDLE;
 		m_StartTime = StartTime;
 		m_DDRaceState = DDRaceState;
+	//<schnupp>
+	m_AccountRankedRun = RankedRun;
+	m_AccountRankedTeam = RankedTeam;
+	//</schnupp>
 		m_SavedInput.m_Direction = 0;
 		m_SavedInput.m_Jump = 0;
 		// simulate releasing the fire button

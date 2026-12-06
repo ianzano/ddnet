@@ -213,6 +213,10 @@ public:
 	void ResetPickups();
 	void ResetJumps();
 	ERaceState m_DDRaceState;
+	//<schnupp>
+	bool m_AccountRankedRun = false;
+	bool m_AccountRankedTeam = false;
+	//</schnupp>
 	int Team();
 	bool CanCollide(int ClientId) override;
 	bool SameTeam(int ClientId);

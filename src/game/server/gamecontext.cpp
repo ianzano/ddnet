@@ -46,6 +46,7 @@
 #include <game/version.h>
 
 //<schnupp>
+#include <schnupp/game/server/accounts.h>
 #include <schnupp/game/server/discord_chat_bridge.h>
 //</schnupp>
 
@@ -1243,6 +1244,7 @@ void CGameContext::OnPreTickTeehistorian()
 void CGameContext::OnTick()
 {
 	//<schnupp>
+	Accounts().Tick(*this);
 	if(DiscordChatEnabled())
 	{
 		CDiscordChatBridge::CIncomingMessage Message;
@@ -1887,6 +1889,7 @@ bool CGameContext::OnClientDataPersist(int ClientId, void *pData)
 void CGameContext::OnClientConnected(int ClientId, void *pData)
 {
 	//<schnupp>
+	Accounts().ResetClient(ClientId, pData != nullptr);
 	if(m_pDiscordChatBridge)
 		m_pDiscordChatBridge->ResetChatSlot(ClientId);
 	//</schnupp>
@@ -1949,6 +1952,9 @@ void CGameContext::OnClientDrop(int ClientId, const char *pReason)
 
 	AbortVoteKickOnDisconnect(ClientId);
 	m_pController->OnPlayerDisconnect(m_apPlayers[ClientId], pReason);
+	//<schnupp>
+	Accounts().ResetClient(ClientId, false);
+	//</schnupp>
 	delete m_apPlayers[ClientId];
 	m_apPlayers[ClientId] = nullptr;
 
@@ -2942,27 +2948,9 @@ void CGameContext::OnChangeInfoNetMessage(const CNetMsg_Cl_ChangeInfo *pMsg, int
 		Server()->SendPackMsg(&ChangeInfoCooldownMsg, MSGFLAG_VITAL | MSGFLAG_NORECORD, ClientId);
 	}
 
-	// set infos
-	if(Server()->WouldClientNameChange(ClientId, pMsg->m_pName) && !ProcessSpamProtection(ClientId))
-	{
-		char aOldName[MAX_NAME_LENGTH];
-		str_copy(aOldName, Server()->ClientName(ClientId));
-
-		Server()->SetClientName(ClientId, pMsg->m_pName);
-
-		char aChatText[256];
-		str_format(aChatText, sizeof(aChatText), "'%s' changed name to '%s'", aOldName, Server()->ClientName(ClientId));
-		SendChat(-1, TEAM_ALL, aChatText);
-
-		// reload scores
-		Score()->PlayerData(ClientId)->Reset();
-		Server()->SetClientScore(ClientId, std::nullopt);
-		Score()->LoadPlayerData(ClientId);
-
-		SixupNeedsUpdate = true;
-
-		LogEvent("Name change", ClientId);
-	}
+	//<schnupp>
+	// Account and guest names are assigned by the server.
+	//</schnupp>
 
 	if(Server()->WouldClientClanChange(ClientId, pMsg->m_pClan))
 	{
@@ -3121,7 +3109,9 @@ void CGameContext::OnStartInfoNetMessage(const CNetMsg_Cl_StartInfo *pMsg, int C
 	pPlayer->m_LastChangeInfo = Server()->Tick();
 
 	// set start infos
-	Server()->SetClientName(ClientId, pMsg->m_pName);
+	//<schnupp>
+	Accounts().SetJoinName(ClientId, pMsg->m_pName);
+	//</schnupp>
 	// trying to set client name can delete the player object, check if it still exists
 	if(!m_apPlayers[ClientId])
 	{
@@ -3975,6 +3965,10 @@ void CGameContext::OnConsoleInit()
 	m_pEngine = Kernel()->RequestInterface<IEngine>();
 	m_pStorage = Kernel()->RequestInterface<IStorage>();
 
+	//<schnupp>
+	Kernel()->RequestInterface<CAccounts>()->RegisterCommands(*this, *Console());
+	//</schnupp>
+
 	Console()->Register("tune", "s[tuning] ?f[value]", CFGFLAG_SERVER | CFGFLAG_GAME, ConTuneParam, this, "Tune variable to value or show current value");
 	Console()->Register("toggle_tune", "s[tuning] f[value 1] f[value 2]", CFGFLAG_SERVER, ConToggleTuneParam, this, "Toggle tune variable");
 	Console()->Register("tune_reset", "?s[tuning]", CFGFLAG_SERVER, ConTuneReset, this, "Reset all or one tuning variable to default");
@@ -4211,6 +4205,7 @@ void CGameContext::OnInit(const void *pPersistentData)
 	//<schnupp>
 	m_pDiscordChatBridge = Kernel()->RequestInterface<CDiscordChatBridge>();
 	m_pDiscordChatBridge->ResetChatSlots();
+	m_pAccounts = Kernel()->RequestInterface<CAccounts>();
 	//</schnupp>
 	m_pConfigManager = Kernel()->RequestInterface<IConfigManager>();
 	m_pConfig = m_pConfigManager->Values();
@@ -4862,7 +4857,9 @@ void CGameContext::SendRecord(int ClientId)
 	}
 }
 
-void CGameContext::SendFinish(int ClientId, float Time, std::optional<float> PreviousBestTime)
+//<schnupp>
+void CGameContext::SendFinish(int ClientId, float Time, std::optional<float> PreviousBestTime, bool Ranked)
+//</schnupp>
 {
 	int ClientVersion = m_apPlayers[ClientId]->GetClientVersion();
 
@@ -4899,8 +4896,10 @@ void CGameContext::SendFinish(int ClientId, float Time, std::optional<float> Pre
 	{
 		RaceFinishMsg.m_Diff = static_cast<int>(time_milliseconds_from_seconds(Time) - time_milliseconds_from_seconds(PreviousBestTime.value()));
 	}
-	RaceFinishMsg.m_RecordPersonal = (!PreviousBestTime.has_value() || Time < PreviousBestTime.value());
-	RaceFinishMsg.m_RecordServer = Time < m_pController->m_CurrentRecord;
+	//<schnupp>
+	RaceFinishMsg.m_RecordPersonal = Ranked && (!PreviousBestTime.has_value() || Time < PreviousBestTime.value());
+	RaceFinishMsg.m_RecordServer = Ranked && Time < m_pController->m_CurrentRecord;
+	//</schnupp>
 	Server()->SendPackMsg(&RaceFinishMsg, MSGFLAG_VITAL | MSGFLAG_NORECORD, g_Config.m_SvHideScore ? ClientId : -1);
 }
 

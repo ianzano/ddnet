@@ -47,6 +47,7 @@
 #include <game/version.h>
 
 //<schnupp>
+#include <schnupp/game/server/accounts.h>
 #include <schnupp/game/server/discord_chat_bridge.h>
 //</schnupp>
 
@@ -370,6 +371,13 @@ bool CServer::IsClientNameAvailable(int ClientId, const char *pNameRequest)
 
 	return true;
 }
+
+//<schnupp>
+bool CServer::AccountNameAvailable(int ClientId, const char *pName)
+{
+	return !m_NameBans.IsBanned(pName) && IsClientNameAvailable(ClientId, pName);
+}
+//</schnupp>
 
 bool CServer::SetClientNameImpl(int ClientId, const char *pNameRequest, bool Set)
 {
@@ -1355,6 +1363,10 @@ int CServer::DelClientCallback(int ClientId, const char *pReason, void *pUser)
 	// notify the mod about the drop
 	if(pThis->m_aClients[ClientId].m_State >= CClient::STATE_READY || pThis->m_aClients[ClientId].m_IngameBeforeRejoin)
 		pThis->GameServer()->OnClientDrop(ClientId, pReason);
+	//<schnupp>
+	else
+		pThis->m_pAccounts->ResetClient(ClientId, false);
+	//</schnupp>
 
 	pThis->m_aClients[ClientId].m_State = CClient::STATE_EMPTY;
 	pThis->m_aClients[ClientId].m_DnsblState = EDnsblState::NONE;
@@ -3474,6 +3486,7 @@ int CServer::Run()
 
 	Antibot()->Init();
 	//<schnupp>
+	m_pAccounts->Init();
 	m_pDiscordChatBridge->Start();
 	//</schnupp>
 	GameServer()->OnInit(nullptr);
@@ -4765,6 +4778,8 @@ void CServer::RegisterCommands()
 	m_pDiscordChatBridge = std::make_unique<CDiscordChatBridge>();
 	Kernel()->RegisterInterface(m_pDiscordChatBridge.get(), false);
 	m_pDiscordChatBridge->RegisterCommands(Console());
+	m_pAccounts = std::make_unique<CAccounts>(*this, *m_pDiscordChatBridge);
+	Kernel()->RegisterInterface(m_pAccounts.get(), false);
 	//</schnupp>
 
 	// register console commands
@@ -4996,6 +5011,11 @@ bool CServer::SetTimedOut(int ClientId, int OrigId)
 	{
 		return false;
 	}
+	//<schnupp>
+	if(!m_pAccounts->CanResume(ClientId, OrigId))
+		return false;
+	m_pAccounts->ResetClient(ClientId, true);
+	//</schnupp>
 
 	// The login was on the current conn, logout should also be on the current conn
 	if(IsRconAuthed(OrigId))

@@ -7,13 +7,17 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <deque>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 
 class IServer;
+struct _json_value;
 
 class CDiscordChatBridge : public IInterface
 {
@@ -24,6 +28,13 @@ public:
 	{
 		std::string m_Name;
 		std::string m_Text;
+	};
+	struct CAccountCode
+	{
+		std::string m_Code;
+		std::string m_DiscordId;
+		std::string m_DiscordName;
+		int64_t m_Received;
 	};
 
 private:
@@ -41,11 +52,18 @@ private:
 	};
 	std::deque<CWebhookPost> m_Outbound;
 	std::deque<CIncomingMessage> m_Inbound;
+	std::deque<CAccountCode> m_AccountCodes;
+	std::string m_ResolvedChannel;
+	bool m_WarnedMissingContent = false;
+	std::chrono::steady_clock::time_point m_CodeRateReset{};
+	std::unordered_map<std::string, int> m_CodeAttempts;
 	bool m_Started = false;
 	bool m_SendEnabled = false;
 	bool m_ReceiveEnabled = false;
 	std::atomic<bool> m_Stop = false;
+	std::atomic<bool> m_GatewayReady = false;
 	std::thread m_Worker;
+	std::thread m_GatewayWorker;
 
 	struct CChatSlot
 	{
@@ -60,6 +78,7 @@ private:
 	std::array<CChatSlot, MAX_CLIENTS> m_aChatSlots;
 
 	void Run();
+	void OnGatewayMessage(const _json_value *pMessage);
 	void QueueMessage(const char *pName, const char *pText, const char *pSkin);
 
 	template<std::string CDiscordChatBridge::*Setting>
@@ -73,7 +92,9 @@ public:
 	void Send(const char *pName, const char *pText, const char *pSkin);
 	void SendNotice(const char *pText);
 	bool ReceiveEnabled() const { return m_ReceiveEnabled; }
+	bool GatewayReady() const { return m_GatewayReady; }
 	bool TakeIncoming(CIncomingMessage &Message);
+	bool TakeAccountCode(CAccountCode &Code);
 	void ResetChatSlots();
 	void ResetChatSlot(int ClientId);
 	void QueueIncomingChat(int ClientId, const CIncomingMessage &Message);

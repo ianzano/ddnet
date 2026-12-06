@@ -1,3 +1,7 @@
+# Server-only scope
+
+Limit code changes to the server. Change client code only when the request explicitly calls for it.
+
 # Keeping upstream merges easy
 
 Prefer making code changes in `src/schnupp`. If you must change code outside that directory, place `//<schnupp>` immediately before each changed block and `//</schnupp>` immediately after it so the changes are easy to find.

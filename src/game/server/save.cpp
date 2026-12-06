@@ -68,6 +68,10 @@ void CSaveTee::Save(CCharacter *pChr, bool AddPenalty)
 	m_LiveFrozen = pChr->m_Core.m_LiveFrozen;
 	m_EndlessHook = pChr->m_Core.m_EndlessHook;
 	m_DDRaceState = static_cast<int>(pChr->m_DDRaceState);
+	//<schnupp>
+	m_AccountRankedRun = pChr->m_AccountRankedRun;
+	m_AccountRankedTeam = pChr->m_AccountRankedTeam;
+	//</schnupp>
 
 	m_HitDisabledFlags = 0;
 	if(pChr->m_Core.m_HammerHitDisabled)
@@ -187,6 +191,11 @@ bool CSaveTee::Load(CCharacter *pChr, std::optional<int> Team)
 	pChr->m_Core.m_LiveFrozen = m_LiveFrozen;
 	pChr->m_Core.m_EndlessHook = m_EndlessHook;
 	pChr->m_DDRaceState = static_cast<ERaceState>(m_DDRaceState);
+	//<schnupp>
+	const bool SameName = str_comp(m_aName, pChr->Server()->ClientName(pChr->GetPlayer()->GetCid())) == 0;
+	pChr->m_AccountRankedRun = SameName && m_AccountRankedRun;
+	pChr->m_AccountRankedTeam = SameName && m_AccountRankedTeam;
+	//</schnupp>
 
 	pChr->m_Core.m_HammerHitDisabled = m_HitDisabledFlags & CSaveTee::HAMMER_HIT_DISABLED;
 	pChr->m_Core.m_ShotgunHitDisabled = m_HitDisabledFlags & CSaveTee::SHOTGUN_HIT_DISABLED;
@@ -363,6 +372,11 @@ char *CSaveTee::GetString(const CSaveTeam *pTeam)
 		m_TeeStarted,
 		m_LiveFrozen,
 		m_Ninja.m_ActivationDir.x, m_Ninja.m_ActivationDir.y, m_Ninja.m_ActivationTick, m_Ninja.m_CurrentMoveTime, m_Ninja.m_OldVelAmount);
+	//<schnupp>
+	// Upstream readers ignore fields appended after the final ninja value.
+	if(m_AccountRankedRun)
+		str_append(m_aString, m_AccountRankedTeam ? "\tschnupp_ranked_team" : "\tschnupp_ranked_solo");
+	//</schnupp>
 	return m_aString;
 }
 
@@ -438,6 +452,10 @@ bool CSaveTee::FromString(const char *pString, int MembersCount)
 		&m_TeeStarted,
 		&m_LiveFrozen,
 		&m_Ninja.m_ActivationDir.x, &m_Ninja.m_ActivationDir.y, &m_Ninja.m_ActivationTick, &m_Ninja.m_CurrentMoveTime, &m_Ninja.m_OldVelAmount);
+	//<schnupp>
+	m_AccountRankedTeam = Num == 115 && str_endswith(pString, "\tschnupp_ranked_team");
+	m_AccountRankedRun = m_AccountRankedTeam || (Num == 115 && str_endswith(pString, "\tschnupp_ranked_solo"));
+	//</schnupp>
 	switch(Num) // Don't forget to update this when you save / load more / less.
 	{
 	case 96:

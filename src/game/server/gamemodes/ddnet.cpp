@@ -16,6 +16,10 @@
 #include <game/server/score.h>
 #include <game/version.h>
 
+//<schnupp>
+#include <schnupp/game/server/accounts.h>
+//</schnupp>
+
 #define GAME_TYPE_NAME "DDraceNetwork"
 #define TEST_TYPE_NAME "TestDDraceNetwork"
 
@@ -186,7 +190,10 @@ void CGameControllerDDNet::OnPlayerConnect(CPlayer *pPlayer)
 
 	// Can't set score here as LoadScore() is threaded, run it in
 	// LoadScoreThreaded() instead
-	Score()->LoadPlayerData(ClientId);
+	//<schnupp>
+	if(GameServer()->Accounts().LoggedIn(ClientId))
+		Score()->LoadPlayerData(ClientId);
+	//</schnupp>
 
 	if(!Server()->ClientPrevIngame(ClientId))
 	{

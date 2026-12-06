@@ -68,6 +68,7 @@ class CServer : public IServer
 	IEngineHttp *m_pHttp;
 	//<schnupp>
 	std::unique_ptr<class CDiscordChatBridge> m_pDiscordChatBridge;
+	std::unique_ptr<class CAccounts> m_pAccounts;
 	//</schnupp>
 	class IStorage *m_pStorage;
 	class IEngineAntibot *m_pAntibot;
@@ -302,6 +303,9 @@ public:
 	~CServer() override;
 
 	bool IsClientNameAvailable(int ClientId, const char *pNameRequest);
+	//<schnupp>
+	bool AccountNameAvailable(int ClientId, const char *pName);
+	//</schnupp>
 	bool SetClientNameImpl(int ClientId, const char *pNameRequest, bool Set);
 	bool SetClientClanImpl(int ClientId, const char *pClanRequest, bool Set);
 

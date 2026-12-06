@@ -112,6 +112,10 @@ private:
 	int m_LiveFrozen;
 	int m_EndlessHook;
 	int m_DDRaceState;
+	//<schnupp>
+	bool m_AccountRankedRun = false;
+	bool m_AccountRankedTeam = false;
+	//</schnupp>
 
 	int m_HitDisabledFlags;
 	int m_CollisionEnabled;
