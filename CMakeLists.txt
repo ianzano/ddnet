@@ -3239,12 +3239,15 @@ if(SERVER)
   )
   #<schnupp>
   target_sources(game-server-without-main PRIVATE
+    src/schnupp/engine/server/discord_rcon.cpp
     src/schnupp/game/server/accounts.cpp
     src/schnupp/game/server/accounts.h
     src/schnupp/game/server/discord_chat_bridge.cpp
     src/schnupp/game/server/discord_chat_bridge.h
     src/schnupp/game/server/discord_gateway.cpp
     src/schnupp/game/server/discord_gateway.h
+    src/schnupp/game/server/discord_staff.cpp
+    src/schnupp/game/server/discord_staff.h
   )
   #</schnupp>
   # tidy-alphabetical-start

@@ -233,11 +233,15 @@ void CDiscordChatBridge::RegisterCommands(IConsole *pConsole)
 	pConsole->Register("schnupp_discord_avatar_base_url", "s[url]", Flags, ConSetStartupSetting<&CDiscordChatBridge::m_AvatarBaseUrl>, this, "Override the public HTTPS directory for skin avatars, or set empty to use the webhook avatar (startup only)");
 	pConsole->Register("schnupp_discord_bot_token", "s[token]", Flags, ConSetStartupSetting<&CDiscordChatBridge::m_BotToken>, this, "Discord bot token for incoming chat and account DMs (startup only)");
 	pConsole->Register("schnupp_discord_channel_id", "s[id]", Flags, ConSetStartupSetting<&CDiscordChatBridge::m_ChannelId>, this, "Override the Discord text channel for incoming chat (defaults to the webhook channel)");
+	pConsole->Register("schnupp_discord_staff_guild_id", "s[id]", Flags, ConSetStartupSetting<&CDiscordChatBridge::m_StaffGuildId>, this, "Discord server ID for staff roles (startup only)");
+	pConsole->Register("schnupp_discord_staff_mod_role_id", "s[id]", Flags, ConSetStartupSetting<&CDiscordChatBridge::m_StaffModRoleId>, this, "Discord role ID for moderator RCON access (startup only, empty or 0 disables)");
+	pConsole->Register("schnupp_discord_staff_admin_role_id", "s[id]", Flags, ConSetStartupSetting<&CDiscordChatBridge::m_StaffAdminRoleId>, this, "Discord role ID for administrator RCON access (startup only, empty or 0 disables)");
 }
 
 void CDiscordChatBridge::Start()
 {
 	m_Started = true;
+	m_Staff.Configure(m_StaffGuildId, m_StaffModRoleId, m_StaffAdminRoleId);
 	if(!m_AvatarBaseUrl.empty())
 	{
 		constexpr std::string_view Scheme = "https://";
@@ -271,7 +275,7 @@ void CDiscordChatBridge::Start()
 	else if(!m_ChannelId.empty())
 		log_warn("discord", "schnupp_discord_channel_id must be a numeric Discord channel ID");
 	m_ReceiveEnabled = BotConfigured && (!m_ResolvedChannel.empty() || (m_ChannelId.empty() && m_SendEnabled));
-	if(!BotConfigured && (!m_BotToken.empty() || m_SendEnabled))
+	if(!BotConfigured && (!m_BotToken.empty() || m_SendEnabled || m_Staff.Enabled()))
 		log_warn("discord", "Set schnupp_discord_bot_token to receive Discord chat and account DMs");
 
 	if(m_SendEnabled)
@@ -279,8 +283,10 @@ void CDiscordChatBridge::Start()
 	if(BotConfigured)
 	{
 		m_GatewayWorker = std::thread([this] {
-			RunDiscordGateway(m_BotToken, m_ReceiveEnabled, m_Stop, m_GatewayReady,
-				[this](const json_value *pMessage) { OnGatewayMessage(pMessage); });
+			RunDiscordGateway(m_BotToken, m_ReceiveEnabled, m_Staff.Enabled(), m_Stop, m_GatewayReady,
+				[this](const json_value *pMessage) { OnGatewayMessage(pMessage); },
+				[this](std::string_view Event, const json_value *pData) { m_Staff.OnGatewayEvent(Event, pData); },
+				[this] { return m_Staff.TakeGatewayRequest(); });
 		});
 	}
 }

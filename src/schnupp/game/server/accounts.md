@@ -18,3 +18,21 @@ Wait for `Gateway connected (account DMs...)` in the DDNet server log. If accoun
 Account names use 1–15 ASCII letters, digits, underscores or hyphens. Names are unique regardless of case, and the `Guest_` prefix is reserved. Names found in existing solo records, team records, points, or saved team runs are reserved regardless of case. The score database must be available to verify a new name. Existing rankings stay visible. A team record requires every participant to have been signed in at the team start. Legacy team saves still load, but an existing run without recorded login eligibility finishes unranked.
 
 Changing the client nickname in-game has no effect on the server. An original Teeworlds 0.7 client can retain its previous local name display until the next join because 0.7 lacks a local rename message.
+
+## Discord staff access
+
+Enable **Server Members Intent** for the existing bot in the Discord Developer Portal and invite it to the Discord server whose roles you want to use. Set the server ID and role IDs in `autoexec_server.cfg`. Restart after changing these settings.
+
+```cfg
+schnupp_discord_staff_guild_id "123456789012345678"
+schnupp_discord_staff_mod_role_id "234567890123456789"
+schnupp_discord_staff_admin_role_id "345678901234567890"
+```
+
+Omit a role ID or set it to `0` to disable that mapping. Omitting both role IDs disables Discord staff access. Each role grants the corresponding DDNet RCON permissions. Choose Discord roles that only trusted staff can assign.
+
+Discord staff access is checked automatically when you sign in, including when nickname and IP match an existing account. Open F2 to use RCON once the check completes. Staff access persists across map changes. Reconnecting checks the roles again.
+
+Anyone who shares the public IP of a staff account and knows its nickname can receive the same Discord-derived RCON rights through auto-login. Leave a staff role mapping disabled if its accounts use an untrusted shared IP.
+
+Role changes take effect as Discord delivers the update. A player with both mapped roles falls back to moderator if the administrator role is removed. Leaving the Discord server or losing the Gateway connection revokes Discord staff access. When the Gateway recovers, roles are checked again for connected players. The local RCON admin password and named RCON keys remain available independently.

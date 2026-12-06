@@ -28,6 +28,7 @@ public:
 	void RegisterCommands(CGameContext &Game, IConsole &Console);
 	void ResetClient(int ClientId, bool KeepLogin);
 	void SetJoinName(int ClientId, const char *pRequestedName);
+	void RefreshStaff(int ClientId);
 	void Tick(CGameContext &Game);
 	bool LoggedIn(int ClientId) const;
 	bool CanResume(int ClientId, int IncomingId);

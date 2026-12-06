@@ -240,7 +240,10 @@ void CAccounts::ResetClient(int ClientId, bool KeepLogin)
 	CSession &Session = m_aSessions[ClientId];
 	Cancel(Session);
 	if(!KeepLogin)
+	{
+		m_Discord.Staff().ResetClient(ClientId);
 		Session = {};
+	}
 }
 
 void CAccounts::SetJoinName(int ClientId, const char *pRequestedName)
@@ -253,13 +256,19 @@ void CAccounts::SetJoinName(int ClientId, const char *pRequestedName)
 		if(ReadAccount(pRequestedName, Account) && Account.m_Name == pRequestedName &&
 			Account.m_Ip == m_Server.ClientAddrString(ClientId, false) &&
 			NameAvailable(ClientId, pRequestedName))
+		{
 			Session.m_AccountName = std::move(Account.m_Name);
+			if(!m_Server.HasLocalRconAuth(ClientId))
+				m_Discord.Staff().SetAccount(ClientId, Account.m_DiscordId);
+		}
 	}
 	if(LoggedIn(ClientId) && NameAvailable(ClientId, Session.m_AccountName.c_str()))
 	{
 		m_Server.SetClientName(ClientId, Session.m_AccountName.c_str());
 		return;
 	}
+	if(LoggedIn(ClientId))
+		m_Discord.Staff().ResetClient(ClientId);
 	Session.m_AccountName.clear();
 
 	for(int Offset = 0; Offset < 9000; ++Offset)
@@ -273,6 +282,18 @@ void CAccounts::SetJoinName(int ClientId, const char *pRequestedName)
 		}
 	}
 	m_Server.Kick(ClientId, "No guest name is available.");
+}
+
+void CAccounts::RefreshStaff(int ClientId)
+{
+	if(!m_Discord.Staff().Enabled())
+		return;
+	CAccount Account;
+	if(LoggedIn(ClientId) && !m_Server.HasLocalRconAuth(ClientId) &&
+		ReadAccount(m_aSessions[ClientId].m_AccountName.c_str(), Account))
+		m_Discord.Staff().SetAccount(ClientId, Account.m_DiscordId);
+	else
+		m_Discord.Staff().ResetClient(ClientId);
 }
 
 bool CAccounts::CanResume(int ClientId, int IncomingId)
@@ -411,6 +432,8 @@ void CAccounts::Complete(CGameContext &Game, int ClientId, const std::string &Di
 		}
 	}
 
+	if(!m_Server.HasLocalRconAuth(ClientId))
+		m_Discord.Staff().SetAccount(ClientId, DiscordId);
 	Cancel(Session);
 	Session.m_AccountName = Name;
 	if(CCharacter *pCharacter = Game.GetPlayerChar(ClientId))

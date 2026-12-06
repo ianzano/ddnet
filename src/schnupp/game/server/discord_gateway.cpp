@@ -381,7 +381,7 @@ namespace
 		return std::string(Url);
 	}
 
-	std::string Authenticate(const std::string &Token, const std::string &Session, int Sequence, bool GuildChat)
+	std::string Authenticate(const std::string &Token, const std::string &Session, int Sequence, bool GuildChat, bool GuildStaff)
 	{
 		CJsonStringWriter Json;
 		Json.BeginObject();
@@ -394,7 +394,7 @@ namespace
 		if(Session.empty())
 		{
 			Json.WriteAttribute("intents");
-			Json.WriteIntValue((1 << 12) | (GuildChat ? (1 << 9) | (1 << 15) : 0));
+			Json.WriteIntValue((1 << 12) | (GuildChat ? (1 << 9) | (1 << 15) : 0) | (GuildStaff ? (1 << 0) | (1 << 1) : 0));
 			Json.WriteAttribute("properties");
 			Json.BeginObject();
 			for(const char *pProperty : {"os", "browser", "device"})
@@ -417,8 +417,12 @@ namespace
 	}
 }
 
-void RunDiscordGateway(const std::string &Token, bool GuildChat, const std::atomic<bool> &Stop, std::atomic<bool> &Ready, const std::function<void(const json_value *)> &OnMessage)
+void RunDiscordGateway(const std::string &Token, bool GuildChat, bool GuildStaff, const std::atomic<bool> &Stop, std::atomic<bool> &Ready,
+	const std::function<void(const json_value *)> &OnMessage,
+	const std::function<void(std::string_view, const json_value *)> &OnStaffEvent,
+	const std::function<std::string()> &TakeStaffRequest)
 {
+	const bool ConfiguredGuildChat = GuildChat;
 	std::string Host(DEFAULT_HOST);
 	std::string Session;
 	int Sequence = -1;
@@ -467,6 +471,15 @@ void RunDiscordGateway(const std::string &Token, bool GuildChat, const std::atom
 					break;
 				if(Result == 0)
 				{
+					if(GuildStaff && Ready)
+					{
+						const std::string Request = TakeStaffRequest();
+						if(!Request.empty() && !Socket.SendText(Request))
+						{
+							Reason = "could not request staff roles: " + Socket.Error();
+							break;
+						}
+					}
 					std::this_thread::sleep_for(IO_INTERVAL);
 					continue;
 				}
@@ -490,7 +503,7 @@ void RunDiscordGateway(const std::string &Token, bool GuildChat, const std::atom
 					HeartbeatInterval = std::chrono::milliseconds(Interval);
 					HeartbeatAt = Now + std::chrono::milliseconds(secure_rand_below(Interval));
 					HandshakeDeadline = Now + 30s;
-					if(!Socket.SendText(Authenticate(Token, Session, Sequence, GuildChat)))
+				if(!Socket.SendText(Authenticate(Token, Session, Sequence, GuildChat, GuildStaff)))
 					{
 						Reason = "could not send Discord IDENTIFY or RESUME: " + Socket.Error();
 						break;
@@ -524,6 +537,10 @@ void RunDiscordGateway(const std::string &Token, bool GuildChat, const std::atom
 				else if(Op == 0)
 				{
 					const std::string_view Event = StringField(pPacket.get(), "t");
+					if(GuildStaff && (Event == "READY" || Event == "RESUMED" || Event == "GUILD_CREATE" ||
+								 Event == "GUILD_DELETE" || Event == "GUILD_MEMBER_ADD" || Event == "GUILD_MEMBER_UPDATE" || Event == "GUILD_MEMBER_REMOVE" ||
+								 Event == "GUILD_ROLE_DELETE" || Event == "GUILD_MEMBERS_CHUNK"))
+						OnStaffEvent(Event, pData);
 					if(Event == "READY" || Event == "RESUMED")
 					{
 						if(Event == "READY")
@@ -533,13 +550,15 @@ void RunDiscordGateway(const std::string &Token, bool GuildChat, const std::atom
 						}
 						Ready = true;
 						Retry = 5s;
-						log_info("discord", "Gateway %s (account DMs%s)", Event == "READY" ? "connected" : "resumed", GuildChat ? " and channel chat" : "");
+						log_info("discord", "Gateway %s (account DMs%s%s)", Event == "READY" ? "connected" : "resumed", GuildChat ? ", channel chat" : "", GuildStaff ? ", staff roles" : "");
 					}
 					else if(Event == "MESSAGE_CREATE" && (Ready || !Session.empty()))
 						OnMessage(pData);
 				}
 			}
 		}
+		if(GuildStaff)
+			OnStaffEvent("DISCONNECTED", nullptr);
 		Ready = false;
 		if(Stop)
 			break;
@@ -550,7 +569,22 @@ void RunDiscordGateway(const std::string &Token, bool GuildChat, const std::atom
 			log_warn("discord", "Gateway disconnected after %lld ms: %s (close code %d)", (long long)Elapsed, Reason.c_str(), CloseCode);
 		else
 			log_warn("discord", "Gateway disconnected after %lld ms: %s", (long long)Elapsed, Reason.c_str());
-		if(CloseCode == 4014 && GuildChat)
+		if(CloseCode == 4014 && GuildStaff)
+		{
+			if(GuildChat)
+			{
+				log_warn("discord", "Discord denied a privileged intent. Retrying staff roles without channel chat.");
+				GuildChat = false;
+			}
+			else
+			{
+				log_warn("discord", "Discord denied Server Members Intent. Enable the intent and restart for staff roles.");
+				GuildStaff = false;
+				GuildChat = ConfiguredGuildChat;
+			}
+			CloseCode = 4009;
+		}
+		else if(CloseCode == 4014 && GuildChat)
 		{
 			log_warn("discord", "Discord denied Message Content Intent. Account DMs will reconnect. Enable the intent and restart for channel chat.");
 			GuildChat = false;

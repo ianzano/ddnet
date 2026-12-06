@@ -696,7 +696,9 @@ int CServer::GetAuthedState(int ClientId) const
 		return AUTHED_ADMIN;
 	dbg_assert(ClientId >= 0 && ClientId < MAX_CLIENTS, "Invalid ClientId: %d", ClientId);
 	dbg_assert(m_aClients[ClientId].m_State != CServer::CClient::STATE_EMPTY, "Client slot %d is empty", ClientId);
-	return m_AuthManager.KeyLevel(m_aClients[ClientId].m_AuthKey);
+	//<schnupp>
+	return HasLocalRconAuth(ClientId) ? m_AuthManager.KeyLevel(m_aClients[ClientId].m_AuthKey) : m_aClients[ClientId].m_DiscordAuthLevel;
+	//</schnupp>
 }
 
 bool CServer::IsRconAuthed(int ClientId) const
@@ -714,6 +716,10 @@ const char *CServer::GetAuthName(int ClientId) const
 	dbg_assert(ClientId >= 0 && ClientId < MAX_CLIENTS, "Invalid ClientId: %d", ClientId);
 	dbg_assert(m_aClients[ClientId].m_State != CServer::CClient::STATE_EMPTY, "Client slot %d is empty", ClientId);
 	int Key = m_aClients[ClientId].m_AuthKey;
+	//<schnupp>
+	if(m_aClients[ClientId].m_DiscordAuthLevel != AUTHED_NO)
+		return "discord";
+	//</schnupp>
 	dbg_assert(Key != -1, "Client not authed");
 	return m_AuthManager.KeyIdent(Key);
 }
@@ -1212,7 +1218,13 @@ int CServer::ClientRejoinCallback(int ClientId, void *pUser, bool Sixup, bool Va
 		return NewClientCallback(ClientId, pUser, Sixup);
 	}
 
+	//<schnupp>
+	pThis->SetDiscordRconAuth(ClientId, AUTHED_NO);
+	//</schnupp>
 	pThis->m_aClients[ClientId].m_AuthKey = -1;
+	//<schnupp>
+	pThis->m_pAccounts->RefreshStaff(ClientId);
+	//</schnupp>
 	pThis->m_aClients[ClientId].m_pRconCmdToSend = nullptr;
 	pThis->m_aClients[ClientId].m_MaplistEntryToSend = CClient::MAPLIST_UNINITIALIZED;
 	pThis->m_aClients[ClientId].m_DDNetVersion = VERSION_NONE;
@@ -1389,6 +1401,9 @@ int CServer::DelClientCallback(int ClientId, const char *pReason, void *pUser)
 	pThis->m_aClients[ClientId].m_Sixup = false;
 	pThis->m_aClients[ClientId].m_RedirectDropTime = 0;
 	pThis->m_aClients[ClientId].m_IngameBeforeRejoin = false;
+	//<schnupp>
+	pThis->m_aClients[ClientId].m_DiscordAuthLevel = AUTHED_NO;
+	//</schnupp>
 	pThis->m_aClients[ClientId].m_HasPersistentData = false;
 
 	pThis->GameServer()->TeehistorianRecordPlayerDrop(ClientId, pReason);
@@ -2249,6 +2264,9 @@ void CServer::OnNetMsgEnterGame(int ClientId)
 
 void CServer::OnNetMsgRconCmd(int ClientId, const char *pCmd)
 {
+	//<schnupp>
+	m_pDiscordChatBridge->Staff().SyncClient(*this, ClientId);
+	//</schnupp>
 	if(!str_comp(pCmd, "crashmeplx"))
 	{
 		int Version = m_aClients[ClientId].m_DDNetVersion;
@@ -2299,53 +2317,17 @@ void CServer::OnNetMsgRconAuth(int ClientId, const char *pName, const char *pPw,
 
 	if(AuthLevel != -1)
 	{
+		//<schnupp>
+		m_pDiscordChatBridge->Staff().ResetClient(ClientId);
+		if(m_aClients[ClientId].m_DiscordAuthLevel != AUTHED_NO)
+			LogoutClient(ClientId, "local RCON login");
+		//</schnupp>
 		if(GetAuthedState(ClientId) != AuthLevel)
 		{
-			if(!IsSixup(ClientId))
-			{
-				CMsgPacker Msgp(NETMSG_RCON_AUTH_STATUS, true);
-				Msgp.AddInt(1); //authed
-				Msgp.AddInt(1); //cmdlist
-				SendMsg(&Msgp, MSGFLAG_VITAL, ClientId);
-			}
-			else
-			{
-				CMsgPacker Msgp(protocol7::NETMSG_RCON_AUTH_ON, true, true);
-				SendMsg(&Msgp, MSGFLAG_VITAL, ClientId);
-			}
-
+			//<schnupp>
 			m_aClients[ClientId].m_AuthKey = KeySlot;
-			if(SendRconCmds)
-			{
-				m_aClients[ClientId].m_pRconCmdToSend = Console()->FirstCommandInfo(ClientId, CFGFLAG_SERVER);
-				SendRconCmdGroupStart(ClientId);
-				if(m_aClients[ClientId].m_pRconCmdToSend == nullptr)
-				{
-					SendRconCmdGroupEnd(ClientId);
-				}
-			}
-
-			const char *pIdent = m_AuthManager.KeyIdent(KeySlot);
-			CRconRole *pRole = m_AuthManager.FindRole(CAuthManager::AuthLevelToRoleName(AuthLevel));
-			dbg_assert(pRole != nullptr, "pRole is nullptr");
-
-			char aBuf[512];
-			str_format(
-				aBuf,
-				sizeof(aBuf),
-				"Successfully authenticated as %s. %s remote console access granted.",
-				pRole->Name(),
-				pRole->IsAdmin() ? "Full" : "Limited");
-			SendRconLine(ClientId, aBuf);
-			log_info("server", "ClientId=%d authed with key='%s' (%s)", ClientId, pIdent, pRole->Name());
-
-			if(!ClientSupportsServerMaxClients(ClientId))
-			{
-				SendRconLine(ClientId, "Your client does not see the real client IDs of this server. Use a more recent DDNet client.");
-			}
-
-			// DDRace
-			GameServer()->OnSetAuthed(ClientId, pRole);
+			FinishRconAuth(ClientId, SendRconCmds);
+			//</schnupp>
 		}
 	}
 	else if(Config()->m_SvRconMaxTries)
@@ -3531,6 +3513,9 @@ int CServer::Run()
 
 			int64_t LastTime = time_get();
 			int NewTicks = 0;
+			//<schnupp>
+			m_pDiscordChatBridge->Staff().Sync(*this);
+			//</schnupp>
 
 			// load new map
 			if(m_MapReload || m_SameMapReload || m_CurrentGameTick >= MAX_TICK) // force reload to make sure the ticks stay within a valid range
@@ -3864,7 +3849,9 @@ void CServer::ConStatus(IConsole::IResult *pResult, void *pUser)
 
 			char aAuthStr[128];
 			aAuthStr[0] = '\0';
-			if(pThis->m_aClients[i].m_AuthKey >= 0)
+			//<schnupp>
+			if(pThis->IsRconAuthed(i))
+			//</schnupp>
 			{
 				const char *pAuthStr = "";
 				const int AuthState = pThis->GetAuthedState(i);
@@ -3882,7 +3869,9 @@ void CServer::ConStatus(IConsole::IResult *pResult, void *pUser)
 					pAuthStr = "(Helper)";
 				}
 
-				str_format(aAuthStr, sizeof(aAuthStr), " key='%s' %s", pThis->m_AuthManager.KeyIdent(pThis->m_aClients[i].m_AuthKey), pAuthStr);
+				//<schnupp>
+				str_format(aAuthStr, sizeof(aAuthStr), " key='%s' %s", pThis->GetAuthName(i), pAuthStr);
+				//</schnupp>
 			}
 
 			const char *pClientPrefix = "";
@@ -4321,6 +4310,9 @@ void CServer::ConLogout(IConsole::IResult *pResult, void *pUser)
 	if(pServer->m_RconClientId >= 0 && pServer->m_RconClientId < MAX_CLIENTS &&
 		pServer->m_aClients[pServer->m_RconClientId].m_State != CServer::CClient::STATE_EMPTY)
 	{
+		//<schnupp>
+		pServer->m_pDiscordChatBridge->Staff().ResetClient(pServer->m_RconClientId);
+		//</schnupp>
 		pServer->LogoutClient(pServer->m_RconClientId, "");
 	}
 }
@@ -4557,15 +4549,27 @@ void CServer::LogoutClient(int ClientId, const char *pReason)
 		char aBuf[64];
 		str_format(aBuf, sizeof(aBuf), "Logged out by %s.", pReason);
 		SendRconLine(ClientId, aBuf);
-		log_info("server", "ClientId=%d with key='%s' logged out by %s", ClientId, m_AuthManager.KeyIdent(m_aClients[ClientId].m_AuthKey), pReason);
+		//<schnupp>
+		log_info("server", "ClientId=%d with key='%s' logged out by %s", ClientId, GetAuthName(ClientId), pReason);
+		//</schnupp>
 	}
 	else
 	{
 		SendRconLine(ClientId, "Logout successful.");
-		log_info("server", "ClientId=%d with key='%s' logged out", ClientId, m_AuthManager.KeyIdent(m_aClients[ClientId].m_AuthKey));
+		//<schnupp>
+		log_info("server", "ClientId=%d with key='%s' logged out", ClientId, GetAuthName(ClientId));
+		//</schnupp>
 	}
 
 	m_aClients[ClientId].m_AuthKey = -1;
+	//<schnupp>
+	if(m_aClients[ClientId].m_DiscordAuthLevel != AUTHED_NO)
+	{
+		m_aClients[ClientId].m_AuthHidden = false;
+		m_aClients[ClientId].m_ShowIps = false;
+	}
+	m_aClients[ClientId].m_DiscordAuthLevel = AUTHED_NO;
+	//</schnupp>
 
 	GameServer()->OnSetAuthed(ClientId, nullptr);
 }
@@ -5015,6 +5019,8 @@ bool CServer::SetTimedOut(int ClientId, int OrigId)
 	if(!m_pAccounts->CanResume(ClientId, OrigId))
 		return false;
 	m_pAccounts->ResetClient(ClientId, true);
+	m_pDiscordChatBridge->Staff().ResetClient(ClientId);
+	SetDiscordRconAuth(ClientId, AUTHED_NO);
 	//</schnupp>
 
 	// The login was on the current conn, logout should also be on the current conn
@@ -5031,6 +5037,9 @@ bool CServer::SetTimedOut(int ClientId, int OrigId)
 	m_aClients[ClientId].m_Snapshots.PurgeAll();
 	m_aClients[ClientId].m_LastAckedSnapshot = -1;
 	m_aClients[ClientId].m_AuthKey = -1;
+	//<schnupp>
+	m_pAccounts->RefreshStaff(ClientId);
+	//</schnupp>
 	m_aClients[ClientId].m_Flags = m_aClients[OrigId].m_Flags;
 	m_aClients[ClientId].m_DDNetVersion = m_aClients[OrigId].m_DDNetVersion;
 	m_aClients[ClientId].m_GotDDNetVersionPacket = m_aClients[OrigId].m_GotDDNetVersionPacket;

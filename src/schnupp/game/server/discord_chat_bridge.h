@@ -1,6 +1,8 @@
 #ifndef SCHNUPP_GAME_SERVER_DISCORD_CHAT_BRIDGE_H
 #define SCHNUPP_GAME_SERVER_DISCORD_CHAT_BRIDGE_H
 
+#include "discord_staff.h"
+
 #include <engine/console.h>
 #include <engine/kernel.h>
 #include <engine/shared/protocol.h>
@@ -43,6 +45,10 @@ private:
 	std::string m_AvatarBaseUrl = "https://ddnet.org/skins/skin/community/";
 	std::string m_BotToken;
 	std::string m_ChannelId;
+	std::string m_StaffGuildId;
+	std::string m_StaffModRoleId;
+	std::string m_StaffAdminRoleId;
+	CDiscordStaff m_Staff;
 	std::mutex m_Mutex;
 	std::condition_variable m_Wakeup;
 	struct CWebhookPost
@@ -93,6 +99,7 @@ public:
 	void SendNotice(const char *pText);
 	bool ReceiveEnabled() const { return m_ReceiveEnabled; }
 	bool GatewayReady() const { return m_GatewayReady; }
+	CDiscordStaff &Staff() { return m_Staff; }
 	bool TakeIncoming(CIncomingMessage &Message);
 	bool TakeAccountCode(CAccountCode &Code);
 	void ResetChatSlots();

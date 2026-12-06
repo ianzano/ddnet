@@ -171,6 +171,9 @@ public:
 		int m_Country;
 		std::optional<int> m_Score;
 		int m_AuthKey;
+		//<schnupp>
+		int m_DiscordAuthLevel = AUTHED_NO;
+		//</schnupp>
 		int m_AuthTries;
 		bool m_AuthHidden;
 		int m_NextMapChunk;
@@ -364,6 +367,11 @@ public:
 	void UpdateDebugDummies(bool ForceDisconnect);
 
 	void SendRconType(int ClientId, bool UsernameReq);
+	//<schnupp>
+	void FinishRconAuth(int ClientId, bool SendRconCmds);
+	bool HasLocalRconAuth(int ClientId) const;
+	void SetDiscordRconAuth(int ClientId, int Level);
+	//</schnupp>
 	void SendCapabilities(int ClientId);
 	void SendMap(int ClientId);
 	void SendMapData(int ClientId, int Chunk);
