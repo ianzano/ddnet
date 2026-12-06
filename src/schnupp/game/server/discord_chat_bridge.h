@@ -30,6 +30,7 @@ public:
 	{
 		std::string m_Name;
 		std::string m_Text;
+		std::string m_DiscordId;
 	};
 	struct CAccountCode
 	{
@@ -45,7 +46,8 @@ private:
 	std::string m_AvatarBaseUrl = "https://ddnet.org/skins/skin/community/";
 	std::string m_BotToken;
 	std::string m_ChannelId;
-	std::string m_StaffGuildId;
+	std::string m_GuildId;
+	std::string m_BridgeRoleId;
 	std::string m_StaffModRoleId;
 	std::string m_StaffAdminRoleId;
 	CDiscordStaff m_Staff;
@@ -57,6 +59,7 @@ private:
 		std::string m_DefaultNamePayload;
 	};
 	std::deque<CWebhookPost> m_Outbound;
+	std::deque<std::string> m_RegistrationRoles;
 	std::deque<CIncomingMessage> m_Inbound;
 	std::deque<CAccountCode> m_AccountCodes;
 	std::string m_ResolvedChannel;
@@ -66,6 +69,7 @@ private:
 	bool m_Started = false;
 	bool m_SendEnabled = false;
 	bool m_ReceiveEnabled = false;
+	bool m_AssignRegistrationRole = false;
 	std::atomic<bool> m_Stop = false;
 	std::atomic<bool> m_GatewayReady = false;
 	std::thread m_Worker;
@@ -99,6 +103,8 @@ public:
 	void SendNotice(const char *pText);
 	bool ReceiveEnabled() const { return m_ReceiveEnabled; }
 	bool GatewayReady() const { return m_GatewayReady; }
+	bool RegistrationRoleEnabled() const { return m_AssignRegistrationRole; }
+	void QueueRegistrationRole(const std::string &DiscordId);
 	CDiscordStaff &Staff() { return m_Staff; }
 	bool TakeIncoming(CIncomingMessage &Message);
 	bool TakeAccountCode(CAccountCode &Code);

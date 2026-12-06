@@ -589,6 +589,18 @@ TEST_P(Points, NoPoints)
 	ExpectLines(m_pPlayerResult, {"nameless tee has not collected any points so far"});
 }
 
+//<schnupp>
+TEST_P(Points, ReadPreparedResult)
+{
+	ASSERT_TRUE(m_pConn->PrepareStatement("SELECT COUNT(*), MAX(Points) FROM record_points", m_aError, sizeof(m_aError))) << m_aError;
+	bool End;
+	ASSERT_TRUE(m_pConn->Step(&End, m_aError, sizeof(m_aError))) << m_aError;
+	ASSERT_FALSE(End);
+	EXPECT_EQ(m_pConn->GetInt(1), 0);
+	EXPECT_FALSE(m_pConn->GetOptionalInt(2).has_value());
+}
+//</schnupp>
+
 TEST_P(Points, NoPointsTop)
 {
 	ASSERT_TRUE(CScoreWorker::ShowTopPoints(m_pConn, &m_PlayerRequest, m_aError, sizeof(m_aError))) << m_aError;

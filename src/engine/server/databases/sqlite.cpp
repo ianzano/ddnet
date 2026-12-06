@@ -44,6 +44,10 @@ public:
 	void Print() override;
 	bool Step(bool *pEnd, char *pError, int ErrorSize) override;
 	bool ExecuteUpdate(int *pNumUpdated, char *pError, int ErrorSize) override;
+	//<schnupp>
+	bool BeginTransaction(char *pError, int ErrorSize) override { return Execute("BEGIN IMMEDIATE", pError, ErrorSize); }
+	bool EndTransaction(bool Commit, char *pError, int ErrorSize) override { return Execute(Commit ? "COMMIT" : "ROLLBACK", pError, ErrorSize); }
+	//</schnupp>
 
 	bool IsNull(int Col) override;
 	float GetFloat(int Col) override;
@@ -209,7 +213,9 @@ bool CSqliteConnection::PrepareStatement(const char *pStmt, char *pError, int Er
 
 void CSqliteConnection::BindString(int Idx, const char *pString)
 {
-	int Result = sqlite3_bind_text(m_pStmt, Idx, pString, -1, nullptr);
+	//<schnupp>
+	int Result = sqlite3_bind_text(m_pStmt, Idx, pString, -1, SQLITE_TRANSIENT);
+	//</schnupp>
 	AssertNoError(Result);
 	m_Done = false;
 }

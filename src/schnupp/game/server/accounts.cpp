@@ -10,14 +10,11 @@
 #include <engine/server/databases/connection.h>
 #include <engine/server/server.h>
 #include <engine/shared/config.h>
-#include <engine/storage.h>
 
 #include <game/server/entities/character.h>
 #include <game/server/gamecontext.h>
 #include <game/server/player.h>
 #include <game/server/score.h>
-
-#include <sqlite3.h>
 
 #include <algorithm>
 #include <string_view>
@@ -27,36 +24,6 @@ namespace
 {
 	constexpr int CODE_LIFETIME = 120;
 	constexpr int MAX_HISTORY_QUERIES = 4;
-
-	class CStatement
-	{
-		sqlite3_stmt *m_pStatement = nullptr;
-		int m_PrepareResult;
-
-	public:
-		CStatement(sqlite3 *pDb, const char *pSql)
-		{
-			m_PrepareResult = sqlite3_prepare_v2(pDb, pSql, -1, &m_pStatement, nullptr);
-			if(m_PrepareResult != SQLITE_OK && m_PrepareResult != SQLITE_BUSY && m_PrepareResult != SQLITE_LOCKED)
-				log_error("accounts", "Could not prepare account query: %s", sqlite3_errmsg(pDb));
-		}
-
-		~CStatement() { sqlite3_finalize(m_pStatement); }
-		CStatement(const CStatement &) = delete;
-		CStatement &operator=(const CStatement &) = delete;
-
-		void Bind(int Index, const char *pValue)
-		{
-			if(m_pStatement)
-				sqlite3_bind_text(m_pStatement, Index, pValue, -1, SQLITE_TRANSIENT);
-		}
-
-		int Step() { return m_pStatement ? sqlite3_step(m_pStatement) : m_PrepareResult; }
-		const char *Text(int Column)
-		{
-			return reinterpret_cast<const char *>(sqlite3_column_text(m_pStatement, Column));
-		}
-	};
 
 	bool ValidName(const char *pName)
 	{
@@ -124,35 +91,14 @@ struct CAccounts::CHistoryResult : ISqlResult
 
 CAccounts::CAccounts(CServer &Server, CDiscordChatBridge &Discord) :
 	m_Server(Server),
-	m_Discord(Discord)
+	m_Discord(Discord),
+	m_Store(Server)
 {
-}
-
-CAccounts::~CAccounts()
-{
-	sqlite3_close(m_pDb);
 }
 
 void CAccounts::Init()
 {
-	char aPath[IO_MAX_PATH_LENGTH];
-	m_Server.Storage()->GetCompletePath(IStorage::TYPE_SAVE, "schnupp-accounts.sqlite", aPath, sizeof(aPath));
-	const char *pSchema =
-		"PRAGMA journal_mode=WAL;"
-		"CREATE TABLE IF NOT EXISTS accounts ("
-		" name TEXT PRIMARY KEY COLLATE NOCASE NOT NULL,"
-		" discord_id TEXT NOT NULL,"
-		" ip TEXT NOT NULL);";
-	const int Flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE;
-	if(sqlite3_open_v2(aPath, &m_pDb, Flags, nullptr) != SQLITE_OK ||
-		sqlite3_exec(m_pDb, pSchema, nullptr, nullptr, nullptr) != SQLITE_OK)
-	{
-		log_error("accounts", "Could not open account database: %s", m_pDb ? sqlite3_errmsg(m_pDb) : "out of memory");
-		sqlite3_close(m_pDb);
-		m_pDb = nullptr;
-		return;
-	}
-	log_info("accounts", "Account database: %s", aPath);
+	m_Store.Init();
 }
 
 template<bool Register>
@@ -195,16 +141,19 @@ void CAccounts::ConConfirm(IConsole::IResult *pResult, void *pUserData)
 	Accounts.Complete(Game, ClientId, Session.m_ApprovedDiscordId);
 }
 
-bool CAccounts::ReadAccount(const char *pName, CAccount &Account)
+bool CAccounts::TakeDiscordMessage(CDiscordChatBridge::CIncomingMessage &Message)
 {
-	if(!m_pDb)
-		return false;
-	CStatement Query(m_pDb, "SELECT name, discord_id, ip FROM accounts WHERE name=?");
-	Query.Bind(1, pName);
-	const int Result = Query.Step();
-	if(Result == SQLITE_ROW)
-		Account = {Query.Text(0), Query.Text(1), Query.Text(2)};
-	return Result == SQLITE_ROW || Result == SQLITE_DONE;
+	while(!m_DiscordLookups.empty() && m_DiscordLookups.front().m_pResult->m_Completed.load())
+	{
+		auto Lookup = std::move(m_DiscordLookups.front());
+		m_DiscordLookups.pop_front();
+		if(!Lookup.m_pResult->m_Success || Lookup.m_pResult->m_Name.empty())
+			continue;
+		Message = std::move(Lookup.m_Message);
+		Message.m_Name = std::move(Lookup.m_pResult->m_Name);
+		return true;
+	}
+	return false;
 }
 
 bool CAccounts::LoggedIn(int ClientId) const
@@ -217,7 +166,11 @@ bool CAccounts::NameAvailable(int ClientId, const char *pName)
 	for(int i = 0; i < MAX_CLIENTS; ++i)
 	{
 		// Slots retain their account while they reconnect for a map change.
-		if(i != ClientId && LoggedIn(i) && str_comp_nocase(m_aSessions[i].m_AccountName.c_str(), pName) == 0)
+		if(i == ClientId)
+			continue;
+		const auto &Other = m_aSessions[i];
+		if((LoggedIn(i) && str_comp_nocase(Other.m_AccountName.c_str(), pName) == 0) ||
+			(Other.m_pWrite && str_comp_nocase(Other.m_PendingName.c_str(), pName) == 0))
 			return false;
 	}
 	return m_Server.AccountNameAvailable(ClientId, pName);
@@ -232,13 +185,17 @@ void CAccounts::Cancel(CSession &Session)
 	Session.m_PendingName.clear();
 	Session.m_Issued = 0;
 	Session.m_Expires = 0;
+	Session.m_pRequest.reset();
 	Session.m_pHistory.reset();
+	Session.m_pWrite.reset();
 }
 
 void CAccounts::ResetClient(int ClientId, bool KeepLogin)
 {
 	CSession &Session = m_aSessions[ClientId];
 	Cancel(Session);
+	Session.m_pJoin.reset();
+	Session.m_CheckJoinName = false;
 	if(!KeepLogin)
 	{
 		m_Discord.Staff().ResetClient(ClientId);
@@ -250,17 +207,11 @@ void CAccounts::SetJoinName(int ClientId, const char *pRequestedName)
 {
 	CSession &Session = m_aSessions[ClientId];
 	Session.m_JoinName = ValidName(pRequestedName) ? pRequestedName : "";
-	if(!LoggedIn(ClientId) && !Session.m_JoinName.empty())
+	Session.m_CheckJoinName = !LoggedIn(ClientId) && !Session.m_JoinName.empty();
+	if(Session.m_CheckJoinName)
 	{
-		CAccount Account;
-		if(ReadAccount(pRequestedName, Account) && Account.m_Name == pRequestedName &&
-			Account.m_Ip == m_Server.ClientAddrString(ClientId, false) &&
-			NameAvailable(ClientId, pRequestedName))
-		{
-			Session.m_AccountName = std::move(Account.m_Name);
-			if(!m_Server.HasLocalRconAuth(ClientId))
-				m_Discord.Staff().SetAccount(ClientId, Account.m_DiscordId);
-		}
+		Session.m_pJoin = m_Store.LookupAccount(Session.m_JoinName);
+		Session.m_CheckJoinName = Session.m_pJoin == nullptr;
 	}
 	if(LoggedIn(ClientId) && NameAvailable(ClientId, Session.m_AccountName.c_str()))
 	{
@@ -270,6 +221,7 @@ void CAccounts::SetJoinName(int ClientId, const char *pRequestedName)
 	if(LoggedIn(ClientId))
 		m_Discord.Staff().ResetClient(ClientId);
 	Session.m_AccountName.clear();
+	Session.m_DiscordId.clear();
 
 	for(int Offset = 0; Offset < 9000; ++Offset)
 	{
@@ -288,12 +240,28 @@ void CAccounts::RefreshStaff(int ClientId)
 {
 	if(!m_Discord.Staff().Enabled())
 		return;
-	CAccount Account;
-	if(LoggedIn(ClientId) && !m_Server.HasLocalRconAuth(ClientId) &&
-		ReadAccount(m_aSessions[ClientId].m_AccountName.c_str(), Account))
-		m_Discord.Staff().SetAccount(ClientId, Account.m_DiscordId);
+	const auto &Session = m_aSessions[ClientId];
+	if(LoggedIn(ClientId) && !m_Server.HasLocalRconAuth(ClientId))
+		m_Discord.Staff().SetAccount(ClientId, Session.m_DiscordId);
 	else
 		m_Discord.Staff().ResetClient(ClientId);
+}
+
+void CAccounts::CheckJoin(CGameContext &Game, int ClientId)
+{
+	auto &Session = m_aSessions[ClientId];
+	if(Session.m_CheckJoinName)
+	{
+		Session.m_pJoin = m_Store.LookupAccount(Session.m_JoinName);
+		Session.m_CheckJoinName = Session.m_pJoin == nullptr;
+	}
+	if(!Session.m_pJoin || !Session.m_pJoin->m_Completed.load())
+		return;
+	const auto pResult = std::move(Session.m_pJoin);
+	const auto &Account = pResult->m_Account;
+	if(pResult->m_Success && Account.m_Name == Session.m_JoinName &&
+		Account.m_Ip == m_Server.ClientAddrString(ClientId, false) && NameAvailable(ClientId, Account.m_Name.c_str()))
+		ApplyAccount(Game, ClientId, Account);
 }
 
 bool CAccounts::CanResume(int ClientId, int IncomingId)
@@ -303,7 +271,7 @@ bool CAccounts::CanResume(int ClientId, int IncomingId)
 
 	const auto &Name = m_aSessions[ClientId].m_AccountName;
 	CAccount Account;
-	return m_aSessions[IncomingId].m_JoinName == Name && ReadAccount(Name.c_str(), Account) &&
+	return m_aSessions[IncomingId].m_JoinName == Name && m_Store.ReadAccountNow(Name, Account) &&
 	       Account.m_Ip == m_Server.ClientAddrString(IncomingId, false);
 }
 
@@ -315,43 +283,60 @@ void CAccounts::Request(CGameContext &Game, int ClientId, const char *pName, boo
 	CSession &Session = m_aSessions[ClientId];
 	if(LoggedIn(ClientId))
 		return Tell("You are already logged in.");
-	if(!m_pDb)
+	if(!m_Store.Ready())
 		return Tell("Accounts are currently unavailable.");
 	if(!m_Discord.GatewayReady())
 		return Tell("The server is disconnected from the Discord Gateway. Please try again later.");
 	if(!ValidName(pName))
 		return Tell("Use 1-15 letters, digits, underscores or hyphens. The Guest_ prefix is reserved.");
-	if(Session.m_pHistory && Session.m_Code.empty())
+	if(Session.m_pWrite)
+		return Tell("Your account is being verified.");
+	if(Session.m_pRequest || (Session.m_pHistory && Session.m_Code.empty()))
 		return Tell("Your name is still being checked.");
 	const int64_t Now = time_get();
 	if(Now < Session.m_NextRequest)
 		return Tell("Please wait before requesting another code.");
 	Session.m_NextRequest = Now + 5 * time_freq();
 
-	CAccount Account;
-	if(!ReadAccount(pName, Account))
+	auto pLookup = m_Store.LookupAccount(pName);
+	if(!pLookup)
 		return Tell("Accounts are currently unavailable.");
-	if(Register && !Account.m_Name.empty())
+	Cancel(Session);
+	Session.m_pJoin.reset();
+	Session.m_CheckJoinName = false;
+	Session.m_PendingName = pName;
+	Session.m_RegisterRequest = Register;
+	Session.m_pRequest = std::move(pLookup);
+}
+
+void CAccounts::FinishRequest(CGameContext &Game, int ClientId)
+{
+	CSession &Session = m_aSessions[ClientId];
+	const auto pResult = std::move(Session.m_pRequest);
+	const auto &Account = pResult->m_Account;
+	const auto Tell = [&](const char *pMessage) {
+		Cancel(Session);
+		Game.SendChatTarget(ClientId, pMessage);
+	};
+	if(!pResult->m_Success)
+		return Tell("Accounts are currently unavailable.");
+	if(Session.m_RegisterRequest && !Account.m_Name.empty())
 		return Tell("That name is already registered. Use /login <username>.");
-	if(!Register && Account.m_Name.empty())
+	if(!Session.m_RegisterRequest && Account.m_Name.empty())
 		return Tell("That account does not exist.");
-	const char *pCanonicalName = Register ? pName : Account.m_Name.c_str();
-	if(!NameAvailable(ClientId, pCanonicalName))
+	if(!Session.m_RegisterRequest)
+		Session.m_PendingName = Account.m_Name;
+	if(!NameAvailable(ClientId, Session.m_PendingName.c_str()))
 		return Tell("That name is not available.");
 
-	Cancel(Session);
-	Session.m_PendingName = pCanonicalName;
-	if(!Register)
+	if(!Session.m_RegisterRequest)
 		return IssueCode(Game, ClientId, Account.m_DiscordId.c_str());
 	if(m_vHistoryQueries.size() >= MAX_HISTORY_QUERIES)
-	{
-		Cancel(Session);
 		return Tell("Registration is busy. Please try again shortly.");
-	}
 	Session.m_pHistory = std::make_shared<CHistoryResult>();
 	m_vHistoryQueries.push_back(Session.m_pHistory);
 	m_Server.DbPool()->ExecuteWrite(CHistoryResult::Check,
-		std::make_unique<CHistoryResult::CRequest>(Session.m_pHistory, pName), "check historical account name");
+		std::make_unique<CHistoryResult::CRequest>(Session.m_pHistory, Session.m_PendingName.c_str()), "check historical account name");
 }
 
 void CAccounts::IssueCode(CGameContext &Game, int ClientId, const char *pDiscordId)
@@ -397,45 +382,50 @@ void CAccounts::IssueCode(CGameContext &Game, int ClientId, const char *pDiscord
 void CAccounts::Complete(CGameContext &Game, int ClientId, const std::string &DiscordId)
 {
 	CSession &Session = m_aSessions[ClientId];
-	CAccount Account;
-	const auto Name = Session.m_PendingName;
-	if(!ReadAccount(Name.c_str(), Account) || !NameAvailable(ClientId, Name.c_str()))
+	if(Session.m_pWrite)
+		return;
+	const auto &Name = Session.m_PendingName;
+	if(!NameAvailable(ClientId, Name.c_str()))
 	{
 		Cancel(Session);
 		Game.SendChatTarget(ClientId, "That name is not available.");
 		return;
 	}
-	const bool Register = Account.m_Name.empty();
-	// A registration is only authorized to create a new account. A login can
-	// only update the address of the account checked when issuing its code.
-	if(Register != static_cast<bool>(Session.m_pHistory) || (!Register && Account.m_DiscordId != DiscordId))
+	Session.m_pWrite = m_Store.WriteAccount({Name, DiscordId, m_Server.ClientAddrString(ClientId, false)},
+		Session.m_pHistory != nullptr, m_Discord.RegistrationRoleEnabled());
+}
+
+void CAccounts::Finish(CGameContext &Game, int ClientId, const CAccountStore::CWriteResult &Result)
+{
+	CSession &Session = m_aSessions[ClientId];
+	// Keep the account data after Cancel clears the result.
+	const auto Account = Result.m_Account;
+	const auto &Name = Account.m_Name;
+	const bool Register = Result.m_Register;
+	if(!Result.m_Success || !Result.m_Matched || !NameAvailable(ClientId, Name.c_str()))
 	{
+		const char *pMessage = "Could not log in. Please request a new code.";
+		if(Result.m_Success && !Result.m_Matched && Register)
+			pMessage = "That Discord account or name is already registered. Use /login <username>.";
 		Cancel(Session);
-		Game.SendChatTarget(ClientId, "The account changed. Please request a new code.");
+		Game.SendChatTarget(ClientId, pMessage);
 		return;
 	}
-	{
-		CStatement WriteAccount(m_pDb, Register ?
-						       "INSERT INTO accounts (ip, name, discord_id) VALUES (?, ?, ?) ON CONFLICT DO NOTHING" :
-						       "UPDATE accounts SET ip=? WHERE name=? AND discord_id=?");
-		WriteAccount.Bind(1, m_Server.ClientAddrString(ClientId, false));
-		WriteAccount.Bind(2, Name.c_str());
-		WriteAccount.Bind(3, DiscordId.c_str());
-		const int Result = WriteAccount.Step();
-		if(Result == SQLITE_BUSY || Result == SQLITE_LOCKED)
-			return;
-		if(Result != SQLITE_DONE || sqlite3_changes(m_pDb) != 1)
-		{
-			Cancel(Session);
-			Game.SendChatTarget(ClientId, "Could not log in. Please request a new code.");
-			return;
-		}
-	}
 
-	if(!m_Server.HasLocalRconAuth(ClientId))
-		m_Discord.Staff().SetAccount(ClientId, DiscordId);
+	if(Register || Result.m_UniqueDiscordLink)
+		m_Discord.QueueRegistrationRole(Account.m_DiscordId);
 	Cancel(Session);
-	Session.m_AccountName = Name;
+	ApplyAccount(Game, ClientId, Account);
+	Game.SendChatTarget(ClientId, Register ? "Account registered. You are logged in." : "You are logged in.");
+}
+
+void CAccounts::ApplyAccount(CGameContext &Game, int ClientId, const CAccount &Account)
+{
+	CSession &Session = m_aSessions[ClientId];
+	Session.m_AccountName = Account.m_Name;
+	Session.m_DiscordId = Account.m_DiscordId;
+	if(!m_Server.HasLocalRconAuth(ClientId))
+		m_Discord.Staff().SetAccount(ClientId, Account.m_DiscordId);
 	if(CCharacter *pCharacter = Game.GetPlayerChar(ClientId))
 	{
 		pCharacter->m_AccountRankedRun = false;
@@ -443,28 +433,54 @@ void CAccounts::Complete(CGameContext &Game, int ClientId, const std::string &Di
 		if(pCharacter->m_DDRaceState == ERaceState::STARTED)
 			Game.SendChatTarget(ClientId, "Your current run is unranked. Start a new run to record a time.");
 	}
-	m_Server.SetClientName(ClientId, Name.c_str());
+	m_Server.SetClientName(ClientId, Account.m_Name.c_str());
 	m_Server.ExpireServerInfo();
 	Game.SendRename7(ClientId);
 	Game.m_apPlayers[ClientId]->m_ScoreQueryResult.reset();
 	Game.Score()->PlayerData(ClientId)->Reset();
 	m_Server.SetClientScore(ClientId, std::nullopt);
 	Game.Score()->LoadPlayerData(ClientId);
-	Game.SendChatTarget(ClientId, Register ? "Account registered. You are logged in." : "You are logged in.");
 }
 
 void CAccounts::Tick(CGameContext &Game)
 {
-	const int64_t Now = time_get();
-	if(!m_pDb || Now < m_NextPoll)
+	m_Store.Tick();
+	if(!Game.DiscordChatEnabled())
+		m_DiscordLookups.clear();
+	else if(m_Store.Ready())
+	{
+		CDiscordChatBridge::CIncomingMessage Message;
+		for(int i = 0; i < 4 && m_DiscordLookups.size() < 16 && m_Discord.TakeIncoming(Message); ++i)
+		{
+			if(auto pResult = m_Store.LookupDiscord(Message.m_DiscordId))
+				m_DiscordLookups.push_back({std::move(Message), std::move(pResult)});
+		}
+	}
+	if(!m_Store.Ready())
 		return;
-	m_NextPoll = Now + time_freq() / 2;
-	std::erase_if(m_vHistoryQueries, [](const auto &pResult) { return pResult->m_Completed.load(); });
+	const int64_t Now = time_get();
+	const bool Poll = Now >= m_NextPoll;
+	if(Poll)
+	{
+		m_NextPoll = Now + time_freq() / 2;
+		std::erase_if(m_vHistoryQueries, [](const auto &pResult) { return pResult->m_Completed.load(); });
+	}
 
 	for(int ClientId = 0; ClientId < MAX_CLIENTS; ++ClientId)
 	{
 		CSession &Session = m_aSessions[ClientId];
 		if(!Game.m_apPlayers[ClientId] || !m_Server.ClientIngame(ClientId))
+			continue;
+		CheckJoin(Game, ClientId);
+		if(Session.m_pRequest && Session.m_pRequest->m_Completed.load())
+			FinishRequest(Game, ClientId);
+		if(Session.m_pWrite)
+		{
+			if(Session.m_pWrite->m_Completed.load())
+				Finish(Game, ClientId, *Session.m_pWrite);
+			continue;
+		}
+		if(!Poll)
 			continue;
 		if(Session.m_Code.empty() && Session.m_pHistory && Session.m_pHistory->m_Completed.load())
 		{
@@ -485,10 +501,10 @@ void CAccounts::Tick(CGameContext &Game)
 			Cancel(Session);
 			Game.SendChatTarget(ClientId, "Your Discord code expired. Request a new one with /register or /login.");
 		}
-		else if(!Session.m_pHistory && !Session.m_ApprovedDiscordId.empty())
-			Complete(Game, ClientId, Session.m_ApprovedDiscordId);
 	}
 
+	if(!Poll)
+		return;
 	CDiscordChatBridge::CAccountCode Message;
 	for(int i = 0; i < 16 && m_Discord.TakeAccountCode(Message); ++i)
 	{

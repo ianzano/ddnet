@@ -1248,7 +1248,9 @@ void CGameContext::OnTick()
 	if(DiscordChatEnabled())
 	{
 		CDiscordChatBridge::CIncomingMessage Message;
-		for(int i = 0; i < 4 && m_pDiscordChatBridge->TakeIncoming(Message); ++i)
+		//<schnupp>
+		for(int i = 0; i < 4 && Accounts().TakeDiscordMessage(Message); ++i)
+		//</schnupp>
 		{
 			char aCensored[MAX_CHAT_LENGTH];
 			CensorMessage(aCensored, Message.m_Text.c_str(), sizeof(aCensored));

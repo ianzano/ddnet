@@ -96,6 +96,10 @@ public:
 	void Print() override {}
 	bool Step(bool *pEnd, char *pError, int ErrorSize) override;
 	bool ExecuteUpdate(int *pNumUpdated, char *pError, int ErrorSize) override;
+	//<schnupp>
+	bool BeginTransaction(char *pError, int ErrorSize) override;
+	bool EndTransaction(bool Commit, char *pError, int ErrorSize) override;
+	//</schnupp>
 
 	bool IsNull(int Col) override;
 	float GetFloat(int Col) override;
@@ -133,6 +137,9 @@ private:
 	std::unique_ptr<MYSQL_STMT, CStmtDeleter> m_pStmt = nullptr;
 	std::vector<MYSQL_BIND> m_vStmtParameters;
 	std::vector<UParameterExtra> m_vStmtParameterExtras;
+	//<schnupp>
+	std::vector<MYSQL_BIND> m_vStmtResults;
+	//</schnupp>
 
 	// copy of m_Config vars
 	CMysqlConfig m_Config;
@@ -501,6 +508,20 @@ bool CMysqlConnection::Step(bool *pEnd, char *pError, int ErrorSize)
 			str_copy(pError, m_aErrorDetail, ErrorSize);
 			return false;
 		}
+		//<schnupp>
+		// Bind every column so mysql_stmt_fetch retains the row for the column getters.
+		// MYSQL_TYPE_NULL skips copying values into buffers during the row fetch.
+		const unsigned NumFields = mysql_stmt_field_count(m_pStmt.get());
+		MYSQL_BIND Bind{};
+		Bind.buffer_type = MYSQL_TYPE_NULL;
+		m_vStmtResults.assign(NumFields, Bind);
+		if(NumFields && mysql_stmt_bind_result(m_pStmt.get(), m_vStmtResults.data()))
+		{
+			StoreErrorStmt("bind_result");
+			str_copy(pError, m_aErrorDetail, ErrorSize);
+			return false;
+		}
+		//</schnupp>
 	}
 	int Result = mysql_stmt_fetch(m_pStmt.get());
 	if(Result == 1)
@@ -538,6 +559,44 @@ bool CMysqlConnection::ExecuteUpdate(int *pNumUpdated, char *pError, int ErrorSi
 	str_copy(pError, "tried to execute update without query", ErrorSize);
 	return false;
 }
+
+//<schnupp>
+bool CMysqlConnection::BeginTransaction(char *pError, int ErrorSize)
+{
+	// Reconnecting mid-transaction would implicitly roll back the work.
+	my_bool Reconnect = false;
+	if(mysql_options(&m_Mysql, MYSQL_OPT_RECONNECT, &Reconnect) == 0 &&
+		mysql_query(&m_Mysql, "START TRANSACTION") == 0)
+		return true;
+	StoreErrorMysql("begin transaction");
+	str_copy(pError, m_aErrorDetail, ErrorSize);
+	Reconnect = true;
+	mysql_options(&m_Mysql, MYSQL_OPT_RECONNECT, &Reconnect);
+	return false;
+}
+
+bool CMysqlConnection::EndTransaction(bool Commit, char *pError, int ErrorSize)
+{
+	mysql_stmt_free_result(m_pStmt.get());
+	if(Commit ? mysql_commit(&m_Mysql) : mysql_rollback(&m_Mysql))
+	{
+		StoreErrorMysql(Commit ? "commit" : "rollback");
+		str_copy(pError, m_aErrorDetail, ErrorSize);
+		if(!Commit)
+		{
+			// Discard the connection if we could not clear a failed transaction.
+			m_pStmt.reset();
+			mysql_close(&m_Mysql);
+			mysql_init(&m_Mysql);
+			m_HaveConnection = false;
+		}
+		return false;
+	}
+	my_bool Reconnect = true;
+	mysql_options(&m_Mysql, MYSQL_OPT_RECONNECT, &Reconnect);
+	return true;
+}
+//</schnupp>
 
 bool CMysqlConnection::IsNull(int Col)
 {

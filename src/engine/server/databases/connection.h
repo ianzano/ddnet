@@ -73,6 +73,10 @@ public:
 	//
 	// returns true on success
 	virtual bool ExecuteUpdate(int *pNumUpdated, char *pError, int ErrorSize) = 0;
+	//<schnupp>
+	virtual bool BeginTransaction(char *pError, int ErrorSize) = 0;
+	virtual bool EndTransaction(bool Commit, char *pError, int ErrorSize) = 0;
+	//</schnupp>
 
 	virtual bool IsNull(int Col) = 0;
 	virtual float GetFloat(int Col) = 0;

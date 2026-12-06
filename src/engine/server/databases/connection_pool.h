@@ -89,6 +89,11 @@ public:
 		FRead pFunc,
 		std::unique_ptr<const ISqlData> pSqlRequestData,
 		const char *pName);
+	//<schnupp>
+	// Run an operation on the authoritative connection, including reads that
+	// must see the latest writes.
+	void ExecutePrimary(FRead pFunc, std::unique_ptr<const ISqlData> pSqlRequestData, const char *pName);
+	//</schnupp>
 	// writes to WRITE_BACKUP first and removes it from there when successfully
 	// executed on WRITE server
 	void ExecuteWrite(

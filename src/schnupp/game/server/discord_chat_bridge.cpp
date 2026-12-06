@@ -79,7 +79,7 @@ namespace
 		TJson Json() const { return {JsonParse(m_Body.data(), m_Body.size()), json_value_free}; }
 	};
 
-	CResponse Request(CURL *pCurl, const std::string &Url, const char *pHeader, const std::string *pPayload = nullptr)
+	CResponse Request(CURL *pCurl, const std::string &Url, const char *pHeader, const std::string *pPayload = nullptr, const char *pMethod = nullptr)
 	{
 		CResponse Response;
 		// Use a private handle so DDNet's HTTP debug logging cannot expose credentials.
@@ -99,6 +99,8 @@ namespace
 		curl_easy_setopt(pCurl, CURLOPT_ACCEPT_ENCODING, "");
 		curl_easy_setopt(pCurl, CURLOPT_WRITEFUNCTION, WriteResponse);
 		curl_easy_setopt(pCurl, CURLOPT_WRITEDATA, &Response.m_Body);
+		if(pMethod)
+			curl_easy_setopt(pCurl, CURLOPT_CUSTOMREQUEST, pMethod);
 		if(pPayload)
 		{
 			curl_easy_setopt(pCurl, CURLOPT_POSTFIELDS, pPayload->c_str());
@@ -169,18 +171,14 @@ namespace
 	CDiscordChatBridge::CIncomingMessage FormatIncoming(const json_value *pMessage, bool &WarnedMissingContent)
 	{
 		const json_value *pAuthor = json_object_get(pMessage, "author");
+		const char *pId = StringField(pAuthor, "id");
 		const json_value *pType = json_object_get(pMessage, "type");
 		const json_value *pBot = json_object_get(pAuthor, "bot");
 		const int Type = pType->type == json_integer ? json_int_get(pType) : -1;
-		if((Type != 0 && Type != 19) || pAuthor->type != json_object ||
+		if((Type != 0 && Type != 19) || !IsDiscordId(pId) ||
 			(pBot->type == json_boolean && json_boolean_get(pBot)) || *StringField(pMessage, "webhook_id"))
 			return {};
 
-		const char *pName = StringField(json_object_get(pMessage, "member"), "nick");
-		if(!*pName)
-			pName = StringField(pAuthor, "global_name");
-		if(!*pName)
-			pName = StringField(pAuthor, "username");
 		const char *pContent = StringField(pMessage, "content");
 		if(!*pContent && !WarnedMissingContent &&
 			json_array_length(json_object_get(pMessage, "attachments")) == 0 &&
@@ -191,20 +189,26 @@ namespace
 			log_warn("discord", "Discord returned a message with no readable text. Check that the bot has Message Content Intent enabled in the Discord Developer Portal");
 			WarnedMissingContent = true;
 		}
-		if(!*pName || !*str_utf8_skip_whitespaces(pContent))
+		if(!*str_utf8_skip_whitespaces(pContent))
 			return {};
 
-		char aName[MAX_NAME_LENGTH];
 		char aLine[MAX_CHAT_LENGTH];
-		str_copy(aName, pName);
-		str_sanitize_cc(aName);
-		str_utf8_trim_right(aName);
 		str_copy(aLine, pContent);
 		str_sanitize_cc(aLine);
 		str_utf8_trim_right(aLine);
-		if(!*str_utf8_skip_whitespaces(aName))
-			str_copy(aName, "Discord");
-		return {aName, aLine};
+		return {"", aLine, pId};
+	}
+
+	bool HasRole(const json_value *pMessage, const std::string &RoleId)
+	{
+		const auto *pRoles = json_object_get(json_object_get(pMessage, "member"), "roles");
+		for(int i = 0; i < json_array_length(pRoles); ++i)
+		{
+			const auto *pRole = json_array_get(pRoles, i);
+			if(pRole->type == json_string && RoleId == json_string_get(pRole))
+				return true;
+		}
+		return false;
 	}
 } // namespace
 
@@ -233,7 +237,8 @@ void CDiscordChatBridge::RegisterCommands(IConsole *pConsole)
 	pConsole->Register("schnupp_discord_avatar_base_url", "s[url]", Flags, ConSetStartupSetting<&CDiscordChatBridge::m_AvatarBaseUrl>, this, "Override the public HTTPS directory for skin avatars, or set empty to use the webhook avatar (startup only)");
 	pConsole->Register("schnupp_discord_bot_token", "s[token]", Flags, ConSetStartupSetting<&CDiscordChatBridge::m_BotToken>, this, "Discord bot token for incoming chat and account DMs (startup only)");
 	pConsole->Register("schnupp_discord_channel_id", "s[id]", Flags, ConSetStartupSetting<&CDiscordChatBridge::m_ChannelId>, this, "Override the Discord text channel for incoming chat (defaults to the webhook channel)");
-	pConsole->Register("schnupp_discord_staff_guild_id", "s[id]", Flags, ConSetStartupSetting<&CDiscordChatBridge::m_StaffGuildId>, this, "Discord server ID for staff roles (startup only)");
+	pConsole->Register("schnupp_discord_guild_id", "s[id]", Flags, ConSetStartupSetting<&CDiscordChatBridge::m_GuildId>, this, "Discord server ID for the bridge and staff roles (startup only)");
+	pConsole->Register("schnupp_discord_bridge_role_id", "s[id]", Flags, ConSetStartupSetting<&CDiscordChatBridge::m_BridgeRoleId>, this, "Discord role granted after account verification and required for incoming Discord chat (startup only, empty or 0 disables the role)");
 	pConsole->Register("schnupp_discord_staff_mod_role_id", "s[id]", Flags, ConSetStartupSetting<&CDiscordChatBridge::m_StaffModRoleId>, this, "Discord role ID for moderator RCON access (startup only, empty or 0 disables)");
 	pConsole->Register("schnupp_discord_staff_admin_role_id", "s[id]", Flags, ConSetStartupSetting<&CDiscordChatBridge::m_StaffAdminRoleId>, this, "Discord role ID for administrator RCON access (startup only, empty or 0 disables)");
 }
@@ -241,7 +246,7 @@ void CDiscordChatBridge::RegisterCommands(IConsole *pConsole)
 void CDiscordChatBridge::Start()
 {
 	m_Started = true;
-	m_Staff.Configure(m_StaffGuildId, m_StaffModRoleId, m_StaffAdminRoleId);
+	m_Staff.Configure(m_GuildId, m_StaffModRoleId, m_StaffAdminRoleId);
 	if(!m_AvatarBaseUrl.empty())
 	{
 		constexpr std::string_view Scheme = "https://";
@@ -270,15 +275,24 @@ void CDiscordChatBridge::Start()
 	}
 
 	const bool BotConfigured = IsToken(m_BotToken, "._-");
+	const bool RoleConfigured = !m_BridgeRoleId.empty() && m_BridgeRoleId != "0";
+	if(RoleConfigured)
+	{
+		m_AssignRegistrationRole = BotConfigured && IsDiscordId(m_GuildId) && IsDiscordId(m_BridgeRoleId) &&
+					   m_BridgeRoleId != m_GuildId && m_BridgeRoleId != m_StaffModRoleId && m_BridgeRoleId != m_StaffAdminRoleId;
+		if(!m_AssignRegistrationRole)
+			log_warn("discord", "The bridge role requires a bot token, a numeric schnupp_discord_guild_id and a dedicated role ID. Incoming Discord chat is disabled.");
+	}
 	if(!m_ChannelId.empty() && IsDiscordId(m_ChannelId))
 		m_ResolvedChannel = m_ChannelId;
 	else if(!m_ChannelId.empty())
 		log_warn("discord", "schnupp_discord_channel_id must be a numeric Discord channel ID");
-	m_ReceiveEnabled = BotConfigured && (!m_ResolvedChannel.empty() || (m_ChannelId.empty() && m_SendEnabled));
+	m_ReceiveEnabled = BotConfigured && (!RoleConfigured || m_AssignRegistrationRole) &&
+			   (!m_ResolvedChannel.empty() || (m_ChannelId.empty() && m_SendEnabled));
 	if(!BotConfigured && (!m_BotToken.empty() || m_SendEnabled || m_Staff.Enabled()))
 		log_warn("discord", "Set schnupp_discord_bot_token to receive Discord chat and account DMs");
 
-	if(m_SendEnabled)
+	if(m_SendEnabled || m_AssignRegistrationRole)
 		m_Worker = std::thread(&CDiscordChatBridge::Run, this);
 	if(BotConfigured)
 	{
@@ -312,6 +326,23 @@ void CDiscordChatBridge::Send(const char *pName, const char *pText, const char *
 void CDiscordChatBridge::SendNotice(const char *pText)
 {
 	QueueMessage(m_ServerNoticeName.c_str(), pText, nullptr);
+}
+
+void CDiscordChatBridge::QueueRegistrationRole(const std::string &DiscordId)
+{
+	if(!m_AssignRegistrationRole || !IsDiscordId(DiscordId))
+		return;
+
+	std::lock_guard Lock(m_Mutex);
+	if(std::find(m_RegistrationRoles.begin(), m_RegistrationRoles.end(), DiscordId) != m_RegistrationRoles.end())
+		return;
+	if(m_RegistrationRoles.size() >= MAX_QUEUE_SIZE)
+	{
+		log_warn("discord", "Bridge role queue is full. A new Discord-verified login can retry the assignment.");
+		return;
+	}
+	m_RegistrationRoles.push_back(DiscordId);
+	m_Wakeup.notify_one();
 }
 
 void CDiscordChatBridge::QueueMessage(const char *pName, const char *pText, const char *pSkin)
@@ -357,11 +388,14 @@ bool CDiscordChatBridge::TakeAccountCode(CAccountCode &Code)
 
 void CDiscordChatBridge::OnGatewayMessage(const json_value *pMessage)
 {
-	if(*StringField(pMessage, "guild_id"))
+	const std::string_view GuildId = StringField(pMessage, "guild_id");
+	if(!GuildId.empty())
 	{
 		std::lock_guard Lock(m_Mutex);
-		if(m_ResolvedChannel.empty() || m_ResolvedChannel != StringField(pMessage, "channel_id") ||
+		if(!m_ReceiveEnabled || m_ResolvedChannel.empty() || m_ResolvedChannel != StringField(pMessage, "channel_id") ||
 			m_Inbound.size() >= MAX_QUEUE_SIZE)
+			return;
+		if(m_AssignRegistrationRole && (GuildId != m_GuildId || !HasRole(pMessage, m_BridgeRoleId)))
 			return;
 		auto Message = FormatIncoming(pMessage, m_WarnedMissingContent);
 		if(!Message.m_Text.empty())
@@ -539,12 +573,16 @@ void CDiscordChatBridge::Run()
 	}
 
 	const std::string ExecuteWebhookUrl = m_WebhookUrl + "?wait=true";
+	const std::string BotAuthorization = "Authorization: Bot " + m_BotToken;
+	const std::string GuildMembersUrl = "https://discord.com/api/v10/guilds/" + m_GuildId + "/members/";
 	auto SendAt = TClock::now();
+	auto AssignRoleAt = TClock::now();
 	auto ResolveAt = m_ReceiveEnabled && m_ChannelId.empty() ? TClock::now() : TClock::time_point::max();
 	CWebhookPost Pending;
 	bool UseWebhookNoticeName = false;
 	while(!m_Stop)
 	{
+		std::string RoleRecipient;
 		{
 			std::unique_lock Lock(m_Mutex);
 			if(Pending.m_Payload.empty() && !m_Outbound.empty())
@@ -552,14 +590,22 @@ void CDiscordChatBridge::Run()
 				Pending = std::move(m_Outbound.front());
 				m_Outbound.pop_front();
 			}
-			const auto Due = Pending.m_Payload.empty() ? ResolveAt : std::min(ResolveAt, SendAt);
-			if(TClock::now() < Due)
+			auto Due = Pending.m_Payload.empty() ? ResolveAt : std::min(ResolveAt, SendAt);
+			const auto Now = TClock::now();
+			if(!m_RegistrationRoles.empty())
 			{
-				const auto ShouldWake = [&] { return m_Stop || (Pending.m_Payload.empty() && !m_Outbound.empty()); };
+				Due = std::min(Due, AssignRoleAt);
+				if(AssignRoleAt <= Now)
+					RoleRecipient = m_RegistrationRoles.front();
+			}
+			if(m_Stop)
+				break;
+			if(Now < Due)
+			{
 				if(Due == TClock::time_point::max())
-					m_Wakeup.wait(Lock, ShouldWake);
+					m_Wakeup.wait(Lock);
 				else
-					m_Wakeup.wait_until(Lock, Due, ShouldWake);
+					m_Wakeup.wait_until(Lock, Due);
 				continue;
 			}
 		}
@@ -613,6 +659,22 @@ void CDiscordChatBridge::Run()
 				std::lock_guard Lock(m_Mutex);
 				m_SendEnabled = false;
 				m_Outbound.clear();
+			}
+		}
+
+		if(!m_Stop && !RoleRecipient.empty())
+		{
+			const std::string Url = GuildMembersUrl + RoleRecipient + "/roles/" + m_BridgeRoleId;
+			const CResponse Response = Request(pCurl.get(), Url, BotAuthorization.c_str(), nullptr, "PUT");
+			const bool Retry = Response.m_Error != CURLE_OK || Response.m_Status == 429 || Response.m_Status >= 500;
+			if(Retry)
+				AssignRoleAt = TClock::now() + RetryDelay(Response, "Assigning the Discord bridge role");
+			else
+			{
+				if(!Response.Ok())
+					log_warn("discord", "Could not assign the bridge role (HTTP %ld). Check the bot's permissions, role hierarchy and Discord server membership.", Response.m_Status);
+				std::lock_guard Lock(m_Mutex);
+				m_RegistrationRoles.pop_front();
 			}
 		}
 	}

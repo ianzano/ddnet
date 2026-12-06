@@ -1,20 +1,22 @@
 #ifndef SCHNUPP_GAME_SERVER_ACCOUNTS_H
 #define SCHNUPP_GAME_SERVER_ACCOUNTS_H
 
+#include "account_store.h"
+#include "discord_chat_bridge.h"
+
 #include <engine/console.h>
 #include <engine/kernel.h>
 #include <engine/shared/protocol.h>
 
 #include <array>
 #include <cstdint>
+#include <deque>
 #include <memory>
 #include <string>
 #include <vector>
 
 class CGameContext;
-class CDiscordChatBridge;
 class CServer;
-struct sqlite3;
 
 class CAccounts : public IInterface
 {
@@ -22,7 +24,6 @@ class CAccounts : public IInterface
 
 public:
 	CAccounts(CServer &Server, CDiscordChatBridge &Discord);
-	~CAccounts() override;
 
 	void Init();
 	void RegisterCommands(CGameContext &Game, IConsole &Console);
@@ -31,20 +32,17 @@ public:
 	void RefreshStaff(int ClientId);
 	void Tick(CGameContext &Game);
 	bool LoggedIn(int ClientId) const;
+	bool TakeDiscordMessage(CDiscordChatBridge::CIncomingMessage &Message);
 	bool CanResume(int ClientId, int IncomingId);
 
 private:
 	struct CHistoryResult;
-	struct CAccount
-	{
-		std::string m_Name;
-		std::string m_DiscordId;
-		std::string m_Ip;
-	};
+	using CAccount = CAccountStore::CAccount;
 	struct CSession
 	{
 		std::string m_JoinName;
 		std::string m_AccountName;
+		std::string m_DiscordId;
 		std::string m_PendingName;
 		std::string m_Code;
 		std::string m_ExpectedDiscordId;
@@ -53,14 +51,26 @@ private:
 		int64_t m_Issued = 0;
 		int64_t m_Expires = 0;
 		int64_t m_NextRequest = 0;
+		bool m_CheckJoinName = false;
+		bool m_RegisterRequest = false;
+		std::shared_ptr<CAccountStore::CLookup> m_pJoin;
+		std::shared_ptr<CAccountStore::CLookup> m_pRequest;
 		std::shared_ptr<CHistoryResult> m_pHistory;
+		std::shared_ptr<CAccountStore::CWriteResult> m_pWrite;
+	};
+
+	struct CDiscordLookup
+	{
+		CDiscordChatBridge::CIncomingMessage m_Message;
+		std::shared_ptr<CAccountStore::CLookup> m_pResult;
 	};
 
 	CServer &m_Server;
 	CDiscordChatBridge &m_Discord;
-	sqlite3 *m_pDb = nullptr;
+	CAccountStore m_Store;
 	std::array<CSession, MAX_CLIENTS> m_aSessions;
 	std::vector<std::shared_ptr<CHistoryResult>> m_vHistoryQueries;
+	std::deque<CDiscordLookup> m_DiscordLookups;
 	int64_t m_NextPoll = 0;
 	std::array<int64_t, 10000> m_aCodeExpires{};
 	std::string m_BotName = "the server's Discord bot";
@@ -70,10 +80,13 @@ private:
 	static void ConDiscordBotName(IConsole::IResult *pResult, void *pUserData);
 	static void ConConfirm(IConsole::IResult *pResult, void *pUserData);
 	void Request(CGameContext &Game, int ClientId, const char *pName, bool Register);
-	bool ReadAccount(const char *pName, CAccount &Account);
+	void FinishRequest(CGameContext &Game, int ClientId);
+	void CheckJoin(CGameContext &Game, int ClientId);
+	void ApplyAccount(CGameContext &Game, int ClientId, const CAccount &Account);
 	bool NameAvailable(int ClientId, const char *pName);
 	void IssueCode(CGameContext &Game, int ClientId, const char *pDiscordId);
 	void Complete(CGameContext &Game, int ClientId, const std::string &DiscordId);
+	void Finish(CGameContext &Game, int ClientId, const CAccountStore::CWriteResult &Result);
 	void Cancel(CSession &Session);
 };
 

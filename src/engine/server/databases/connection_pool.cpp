@@ -42,6 +42,9 @@ struct CSqlExecData
 	enum
 	{
 		READ_ACCESS,
+		//<schnupp>
+		PRIMARY_ACCESS,
+		//</schnupp>
 		WRITE_ACCESS,
 		ADD_MYSQL,
 		ADD_SQLITE,
@@ -151,6 +154,17 @@ void CDbConnectionPool::Execute(
 	m_InsertIdx %= std::size(m_pShared->m_aQueries);
 	m_pShared->m_NumBackup.Signal();
 }
+
+//<schnupp>
+void CDbConnectionPool::ExecutePrimary(FRead pFunc, std::unique_ptr<const ISqlData> pSqlRequestData, const char *pName)
+{
+	auto pQuery = std::make_unique<CSqlExecData>(pFunc, std::move(pSqlRequestData), pName);
+	pQuery->m_Mode = CSqlExecData::PRIMARY_ACCESS;
+	m_pShared->m_aQueries[m_InsertIdx++] = std::move(pQuery);
+	m_InsertIdx %= std::size(m_pShared->m_aQueries);
+	m_pShared->m_NumBackup.Signal();
+}
+//</schnupp>
 
 void CDbConnectionPool::ExecuteWrite(
 	FWrite pFunc,
@@ -335,6 +349,12 @@ void CWorker::ProcessQueries()
 			}
 		}
 		break;
+		//<schnupp>
+		case CSqlExecData::PRIMARY_ACCESS:
+			if(!m_pShared->m_Shutdown)
+				Success = CDbConnectionPool::ExecSqlFunc(m_pWriteConnection.get(), pThreadData.get(), Write::NORMAL);
+			break;
+		//</schnupp>
 		case CSqlExecData::WRITE_ACCESS:
 		{
 			if(m_pShared->m_Shutdown && m_pWriteBackup != nullptr)
@@ -460,6 +480,9 @@ bool CDbConnectionPool::ExecSqlFunc(IDbConnection *pConnection, CSqlExecData *pD
 	switch(pData->m_Mode)
 	{
 	case CSqlExecData::READ_ACCESS:
+	//<schnupp>
+	case CSqlExecData::PRIMARY_ACCESS:
+	//</schnupp>
 		Success = pData->m_Ptr.m_pReadFunc(pConnection, pData->m_pThreadData.get(), aError, sizeof(aError));
 		break;
 	case CSqlExecData::WRITE_ACCESS:
