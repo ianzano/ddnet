@@ -1,4 +1,5 @@
 #include <base/log.h>
+#include <base/logger.h>
 #include <base/str.h>
 
 #include <engine/server/server.h>
@@ -8,9 +9,65 @@
 
 #include <generated/protocol7.h>
 
+#include <utility>
+
+namespace
+{
+	class CDiscordRconLogger : public ILogger
+	{
+	public:
+		std::string m_Output;
+		bool m_Truncated = false;
+
+		void Log(const CLogMessage *pMessage) override
+		{
+			if(m_Filter.Filters(pMessage) || m_Truncated)
+				return;
+
+			char aWithIps[sizeof(pMessage->m_aLine)];
+			char aWithoutIps[sizeof(pMessage->m_aLine)];
+			CServer::StrHideIps(pMessage->Message(), aWithIps, sizeof(aWithIps), aWithoutIps, sizeof(aWithoutIps));
+			if(!str_utf8_check(aWithoutIps))
+				return;
+			if(m_Output.size() + str_length(aWithoutIps) + 1 > 16 * 1024)
+			{
+				m_Truncated = true;
+				return;
+			}
+			m_Output += aWithoutIps;
+			m_Output += '\n';
+		}
+	};
+}
+
 bool CServer::HasLocalRconAuth(int ClientId) const
 {
 	return m_aClients[ClientId].m_AuthKey >= 0;
+}
+
+std::string CServer::ExecuteDiscordRcon(int AuthLevel, const char *pDiscordId, const char *pCommand)
+{
+	if(AuthLevel != AUTHED_ADMIN && AuthLevel != AUTHED_MOD)
+		return "You do not have a DDNet RCON role.";
+
+	log_info("discord", "Dispatching RCON command for Discord user %s (role %s)", pDiscordId, CAuthManager::AuthLevelToRoleName(AuthLevel));
+	const int PreviousClientId = std::exchange(m_RconClientId, IServer::RCON_CID_SERV);
+	const int PreviousLevel = std::exchange(m_RconAuthLevel, AuthLevel);
+	m_DiscordRconActive = true;
+	CDiscordRconLogger Logger;
+	{
+		CLogScope Scope(&Logger);
+		Console()->ExecuteLineFlag(pCommand, CFGFLAG_SERVER, IConsole::CLIENT_ID_UNSPECIFIED);
+	}
+	m_DiscordRconActive = false;
+	m_RconAuthLevel = PreviousLevel;
+	m_RconClientId = PreviousClientId;
+
+	if(Logger.m_Truncated)
+		Logger.m_Output += "[Output truncated]\n";
+	if(Logger.m_Output.empty())
+		return "Command completed without console output.";
+	return std::move(Logger.m_Output);
 }
 
 void CServer::SetDiscordRconAuth(int ClientId, int Level)

@@ -143,6 +143,28 @@ public:
 	}
 };
 
+//<schnupp>
+TEST_F(GameWorld, DiscordRconRespectsRoleInNestedCommands)
+{
+	IConsole *pConsole = m_pServer->Console();
+	pConsole->Register("test_admin_output", "", CFGFLAG_SERVER, [](IConsole::IResult *, void *pUser) {
+		static_cast<IConsole *>(pUser)->Print(IConsole::OUTPUT_LEVEL_STANDARD, "test", "admin output");
+	}, pConsole, "Test admin-only output");
+	pConsole->Register("test_nested_output", "", CFGFLAG_SERVER, [](IConsole::IResult *, void *pUser) {
+		static_cast<IConsole *>(pUser)->ExecuteLine("test_admin_output", IConsole::CLIENT_ID_NO_GAME);
+	}, pConsole, "Test nested console access");
+	pConsole->ExecuteLine("access_level test_nested_output moderator", IConsole::CLIENT_ID_UNSPECIFIED);
+
+	const auto Direct = m_pServer->ExecuteDiscordRcon(AUTHED_MOD, "123", "test_admin_output");
+	const auto Nested = m_pServer->ExecuteDiscordRcon(AUTHED_MOD, "123", "test_nested_output");
+	const auto Admin = m_pServer->ExecuteDiscordRcon(AUTHED_ADMIN, "123", "test_nested_output");
+	EXPECT_NE(Direct.find("Access for command test_admin_output denied."), std::string::npos);
+	EXPECT_NE(Nested.find("Access for command test_admin_output denied."), std::string::npos);
+	EXPECT_EQ(Admin, "admin output\n");
+	EXPECT_FALSE(m_pServer->m_DiscordRconActive);
+}
+//</schnupp>
+
 TEST_F(GameWorld, DebugDummiesConnectAndDrop)
 {
 	g_Config.m_DbgDummies = 2;

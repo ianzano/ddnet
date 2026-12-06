@@ -1252,6 +1252,11 @@ void CGameContext::OnTick()
 		for(int i = 0; i < 4 && Accounts().TakeDiscordMessage(Message); ++i)
 		//</schnupp>
 		{
+			//<schnupp>
+			if(Accounts().HandleDiscordRcon(Message))
+				continue;
+			//</schnupp>
+
 			char aCensored[MAX_CHAT_LENGTH];
 			CensorMessage(aCensored, Message.m_Text.c_str(), sizeof(aCensored));
 			Message.m_Text = aCensored;

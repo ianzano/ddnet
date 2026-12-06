@@ -537,9 +537,10 @@ void RunDiscordGateway(const std::string &Token, bool GuildChat, bool GuildStaff
 				else if(Op == 0)
 				{
 					const std::string_view Event = StringField(pPacket.get(), "t");
-					if(GuildStaff && (Event == "READY" || Event == "RESUMED" || Event == "GUILD_CREATE" ||
+					if(Event == "READY" || Event == "INTERACTION_CREATE" ||
+						(GuildStaff && (Event == "RESUMED" || Event == "GUILD_CREATE" ||
 								 Event == "GUILD_DELETE" || Event == "GUILD_MEMBER_ADD" || Event == "GUILD_MEMBER_UPDATE" || Event == "GUILD_MEMBER_REMOVE" ||
-								 Event == "GUILD_ROLE_DELETE" || Event == "GUILD_MEMBERS_CHUNK"))
+								 Event == "GUILD_ROLE_DELETE" || Event == "GUILD_MEMBERS_CHUNK")))
 						OnStaffEvent(Event, pData);
 					if(Event == "READY" || Event == "RESUMED")
 					{

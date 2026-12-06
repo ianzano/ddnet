@@ -261,6 +261,9 @@ public:
 	// can also be -1 (RCON_CID_SERV) or -2 (RCON_CID_VOTE)
 	int m_RconClientId;
 	int m_RconAuthLevel;
+	//<schnupp>
+	bool m_DiscordRconActive = false;
+	//</schnupp>
 	int m_PrintCBIndex;
 	char m_aShutdownReason[128];
 	void *m_pPersistentData;
@@ -371,6 +374,7 @@ public:
 	void FinishRconAuth(int ClientId, bool SendRconCmds);
 	bool HasLocalRconAuth(int ClientId) const;
 	void SetDiscordRconAuth(int ClientId, int Level);
+	std::string ExecuteDiscordRcon(int AuthLevel, const char *pDiscordId, const char *pCommand);
 	//</schnupp>
 	void SendCapabilities(int ClientId);
 	void SendMap(int ClientId);

@@ -672,9 +672,14 @@ bool CConsole::ExecuteCommand(bool Stroke, CCommand *pCommand, CResult *pResult)
 
 bool CConsole::CanUseCommand(int ClientId, const IConsole::ICommandInfo *pCommand) const
 {
-	// config files, econ, fifo and passed votes have full access
+	//<schnupp>
 	if(ClientId == IConsole::CLIENT_ID_UNSPECIFIED || ClientId == IConsole::CLIENT_ID_GAME || ClientId == IConsole::CLIENT_ID_NO_GAME)
+	{
+		if(m_pfnCanUseCommandCallback)
+			return m_pfnCanUseCommandCallback(ClientId, pCommand, m_pCanUseCommandUserData);
 		return true;
+	}
+	//</schnupp>
 	dbg_assert(ClientId >= 0, "Invalid ClientId: %d", ClientId);
 	// the fallback is needed for the client and rust tests
 	if(!m_pfnCanUseCommandCallback)

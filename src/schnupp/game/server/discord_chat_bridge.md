@@ -32,4 +32,8 @@ Public server notices appear in italics under `schnupp_discord_server_name`. The
 
 Discord text appears in player chat under the sender's registered in-game name, even if the player is offline in DDNet. The bridge looks up the Discord user ID and relays messages from uniquely linked accounts. When a bridge role is configured, the sender must also have that role. When no client slot is free, the server uses system chat. Players who turn on `/dnd` do not receive the relay. The server logs which channel it is reading and reports token, channel permission, and message content problems.
 
+The bot registers the native `/rcon` slash command in the configured Discord server at startup. In the bridge channel, select `/rcon` and enter a DDNet command in its `command` field, for example `status` or `kick 7 reason`. Install the bot with the `applications.commands` scope and leave its Interactions Endpoint URL empty so it receives interactions through the Gateway.
+
+Your Discord user needs one of the configured [staff roles](accounts.md#discord-staff-access), a uniquely linked DDNet account and the bridge role if one is configured. You can run commands while disconnected from DDNet. Commands that target a player should use an explicit client ID where the command supports one. The bot returns console output in a private Discord response. Long output can span several messages.
+
 DDNet receives new messages through Gateway events and resumes the session after a connection loss when Discord allows it. Relay queues are bounded. See [DDNet accounts](accounts.md) for DM verification.

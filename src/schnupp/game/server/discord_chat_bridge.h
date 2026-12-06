@@ -7,6 +7,8 @@
 #include <engine/kernel.h>
 #include <engine/shared/protocol.h>
 
+#include <generated/protocol.h>
+
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -15,6 +17,7 @@
 #include <deque>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <unordered_map>
 
@@ -31,6 +34,10 @@ public:
 		std::string m_Name;
 		std::string m_Text;
 		std::string m_DiscordId;
+		std::string m_InteractionToken;
+		int m_RconAuthLevel = AUTHED_NO;
+		std::chrono::steady_clock::time_point m_RconReceived{};
+		uint64_t m_RconAuthEpoch = 0;
 	};
 	struct CAccountCode
 	{
@@ -59,10 +66,19 @@ private:
 		std::string m_DefaultNamePayload;
 	};
 	std::deque<CWebhookPost> m_Outbound;
+	struct CCommandReply
+	{
+		std::string m_Token;
+		std::string m_Text;
+		size_t m_Offset = 0;
+	};
+	std::deque<CCommandReply> m_CommandReplies;
 	std::deque<std::string> m_RegistrationRoles;
 	std::deque<CIncomingMessage> m_Inbound;
 	std::deque<CAccountCode> m_AccountCodes;
 	std::string m_ResolvedChannel;
+	std::string m_ApplicationId;
+	uint64_t m_RconAuthEpoch = 0;
 	bool m_WarnedMissingContent = false;
 	std::chrono::steady_clock::time_point m_CodeRateReset{};
 	std::unordered_map<std::string, int> m_CodeAttempts;
@@ -89,6 +105,8 @@ private:
 
 	void Run();
 	void OnGatewayMessage(const _json_value *pMessage);
+	void OnGatewayEvent(std::string_view Event, const _json_value *pData);
+	void OnRconInteraction(const _json_value *pData);
 	void QueueMessage(const char *pName, const char *pText, const char *pSkin);
 
 	template<std::string CDiscordChatBridge::*Setting>
@@ -101,6 +119,8 @@ public:
 	void Shutdown() override;
 	void Send(const char *pName, const char *pText, const char *pSkin);
 	void SendNotice(const char *pText);
+	void QueueCommandReply(const CIncomingMessage &Message, const char *pText);
+	bool CanExecuteRcon(const CIncomingMessage &Message);
 	bool ReceiveEnabled() const { return m_ReceiveEnabled; }
 	bool GatewayReady() const { return m_GatewayReady; }
 	bool RegistrationRoleEnabled() const { return m_AssignRegistrationRole; }

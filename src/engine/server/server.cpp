@@ -99,20 +99,23 @@ int CServerBan::BanExt(T *pBanPool, const typename T::CDataType *pData, int Seco
 			}
 		}
 	}
-	else if(Server()->m_RconClientId == IServer::RCON_CID_VOTE)
+	//<schnupp>
+	else if(Server()->m_RconClientId == IServer::RCON_CID_VOTE || Server()->m_DiscordRconActive)
 	{
 		for(int i = 0; i < MAX_CLIENTS; ++i)
 		{
 			if(Server()->m_aClients[i].m_State == CServer::CClient::STATE_EMPTY)
 				continue;
 
-			if(Server()->IsRconAuthed(i) && NetMatch(pData, Server()->ClientAddr(i)))
+			const int MinAuth = Server()->m_DiscordRconActive ? Server()->m_RconAuthLevel : AUTHED_HELPER;
+			if(Server()->GetAuthedState(i) >= MinAuth && NetMatch(pData, Server()->ClientAddr(i)))
 			{
 				Console()->Print(IConsole::OUTPUT_LEVEL_STANDARD, "net_ban", "ban error (command denied)");
 				return -1;
 			}
 		}
 	}
+	//</schnupp>
 
 	int Result = Ban(pBanPool, pData, Seconds, pReason, VerbatimReason);
 	if(Result != 0)
@@ -688,6 +691,10 @@ void CServer::SetRconCid(int ClientId)
 
 int CServer::GetAuthedState(int ClientId) const
 {
+	//<schnupp>
+	if(m_DiscordRconActive && ClientId == IConsole::CLIENT_ID_UNSPECIFIED)
+		return m_RconAuthLevel;
+	//</schnupp>
 	if(ClientId == IConsole::CLIENT_ID_UNSPECIFIED)
 		return AUTHED_ADMIN;
 	if(ClientId == IConsole::CLIENT_ID_GAME)
@@ -3911,6 +3918,13 @@ bool CServer::CanClientUseCommandCallback(int ClientId, const IConsole::ICommand
 
 bool CServer::CanClientUseCommand(int ClientId, const IConsole::ICommandInfo *pCommand) const
 {
+	//<schnupp>
+	if(ClientId == IConsole::CLIENT_ID_UNSPECIFIED || ClientId == IConsole::CLIENT_ID_GAME || ClientId == IConsole::CLIENT_ID_NO_GAME)
+	{
+		// Nested console commands must inherit the Discord caller's access.
+		return !m_DiscordRconActive || pCommand->GetAccessLevel() >= ConsoleAccessLevel(IConsole::CLIENT_ID_UNSPECIFIED);
+	}
+	//</schnupp>
 	// make sure we don't affect the wrong client, disallow id targeting commands when a moderator is using id translation
 	if(pCommand->TakesClientId() && !ClientSupportsServerMaxClients(ClientId))
 		return false;

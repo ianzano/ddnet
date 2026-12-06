@@ -151,12 +151,37 @@ bool CAccounts::TakeDiscordMessage(CDiscordChatBridge::CIncomingMessage &Message
 		auto Lookup = std::move(m_DiscordLookups.front());
 		m_DiscordLookups.pop_front();
 		if(!Lookup.m_pResult->m_Success || Lookup.m_pResult->m_Name.empty())
+		{
+			if(Lookup.m_Message.m_RconAuthLevel != AUTHED_NO)
+			{
+				const char *pReply = Lookup.m_pResult->m_Success ?
+							     "Link your Discord account to one DDNet account before using RCON." :
+							     "DDNet could not check your linked account. Try again later.";
+				m_Discord.QueueCommandReply(Lookup.m_Message, pReply);
+			}
 			continue;
+		}
 		Message = std::move(Lookup.m_Message);
 		Message.m_Name = std::move(Lookup.m_pResult->m_Name);
 		return true;
 	}
 	return false;
+}
+
+bool CAccounts::HandleDiscordRcon(const CDiscordChatBridge::CIncomingMessage &Message)
+{
+	if(Message.m_RconAuthLevel == AUTHED_NO)
+		return false;
+
+	if(!m_Discord.CanExecuteRcon(Message))
+	{
+		m_Discord.QueueCommandReply(Message, "This Discord RCON request expired or access changed. Run the command again.");
+		return true;
+	}
+
+	const std::string Output = m_Server.ExecuteDiscordRcon(Message.m_RconAuthLevel, Message.m_DiscordId.c_str(), Message.m_Text.c_str());
+	m_Discord.QueueCommandReply(Message, Output.c_str());
+	return true;
 }
 
 bool CAccounts::LoggedIn(int ClientId) const
@@ -497,6 +522,8 @@ void CAccounts::Tick(CGameContext &Game)
 		{
 			if(auto pResult = m_Store.LookupDiscord(Message.m_DiscordId))
 				m_DiscordLookups.push_back({std::move(Message), std::move(pResult)});
+			else if(Message.m_RconAuthLevel != AUTHED_NO)
+				m_Discord.QueueCommandReply(Message, "DDNet could not check your linked account. Try again later.");
 		}
 	}
 	if(!m_Store.Ready())

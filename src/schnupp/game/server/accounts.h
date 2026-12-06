@@ -35,6 +35,7 @@ public:
 	void Tick(CGameContext &Game);
 	bool LoggedIn(int ClientId) const;
 	bool TakeDiscordMessage(CDiscordChatBridge::CIncomingMessage &Message);
+	bool HandleDiscordRcon(const CDiscordChatBridge::CIncomingMessage &Message);
 	bool CanResume(int ClientId, int IncomingId);
 
 private:

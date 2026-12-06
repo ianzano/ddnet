@@ -71,6 +71,13 @@ void CDiscordStaff::ResetClient(int ClientId)
 	SetAccount(ClientId, "");
 }
 
+int CDiscordStaff::RconAuthLevel(const json_value *pMessage) const
+{
+	if(!Enabled() || StringField(pMessage, "guild_id") != m_GuildId)
+		return AUTHED_NO;
+	return AuthLevelFromRoles(MemberRoles(json_object_get(pMessage, "member")));
+}
+
 std::string CDiscordStaff::TakeGatewayRequest()
 {
 	std::lock_guard Lock(m_Mutex);
@@ -247,10 +254,14 @@ void CDiscordStaff::OnGatewayEvent(std::string_view Event, const json_value *pDa
 	}
 }
 
+int CDiscordStaff::AuthLevelFromRoles(int Roles)
+{
+	return Roles & ROLE_ADMIN ? AUTHED_ADMIN : Roles & ROLE_MODERATOR ? AUTHED_MOD : AUTHED_NO;
+}
+
 int CDiscordStaff::Level(int ClientId) const
 {
-	const int Roles = m_aSessions[ClientId].m_Roles;
-	return Roles & ROLE_ADMIN ? AUTHED_ADMIN : Roles & ROLE_MODERATOR ? AUTHED_MOD : AUTHED_NO;
+	return AuthLevelFromRoles(m_aSessions[ClientId].m_Roles);
 }
 
 void CDiscordStaff::Sync(CServer &Server)

@@ -17,6 +17,7 @@ class CDiscordStaff
 public:
 	void Configure(const std::string &GuildId, const std::string &ModeratorRole, const std::string &AdminRole);
 	bool Enabled() const { return !m_GuildId.empty(); }
+	int RconAuthLevel(const _json_value *pMessage) const;
 	void SetAccount(int ClientId, const std::string &DiscordId);
 	void ResetClient(int ClientId);
 	void Sync(CServer &Server);
@@ -51,6 +52,7 @@ private:
 	std::array<CSession, MAX_CLIENTS> m_aSessions;
 
 	int MemberRoles(const _json_value *pMember) const;
+	static int AuthLevelFromRoles(int Roles);
 	void InvalidateRoles();
 	int Level(int ClientId) const;
 };
