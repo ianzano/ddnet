@@ -173,6 +173,7 @@ public:
 		int m_AuthKey;
 		//<schnupp>
 		int m_DiscordAuthLevel = AUTHED_NO;
+		bool m_Ghost = false;
 		//</schnupp>
 		int m_AuthTries;
 		bool m_AuthHidden;
@@ -224,7 +225,9 @@ public:
 
 		bool IncludedInServerInfo() const
 		{
-			return m_State != STATE_EMPTY && !m_DebugDummy;
+			//<schnupp>
+			return m_State == STATE_INGAME && !m_DebugDummy && !m_Ghost;
+			//</schnupp>
 		}
 	};
 
@@ -373,6 +376,9 @@ public:
 	//<schnupp>
 	void FinishRconAuth(int ClientId, bool SendRconCmds);
 	bool HasLocalRconAuth(int ClientId) const;
+	bool IsGhost(int ClientId) const override;
+	bool CanSeePlayer(int Viewer, int Target) const override;
+	void SetGhost(int ClientId, bool Enabled);
 	void SetDiscordRconAuth(int ClientId, int Level);
 	std::string ExecuteDiscordRcon(int AuthLevel, const char *pDiscordId, const char *pCommand);
 	//</schnupp>

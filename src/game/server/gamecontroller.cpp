@@ -402,6 +402,10 @@ bool IGameController::OnEntity(int Index, int x, int y, int Layer, int Flags, bo
 void IGameController::OnPlayerConnect(CPlayer *pPlayer)
 {
 	int ClientId = pPlayer->GetCid();
+	//<schnupp>
+	if(Server()->IsGhost(ClientId) && pPlayer->GetTeam() != TEAM_SPECTATORS)
+		pPlayer->SetTeam(TEAM_SPECTATORS, false);
+	//</schnupp>
 	pPlayer->Respawn();
 
 	if(!Server()->ClientPrevIngame(ClientId))
@@ -416,7 +420,9 @@ void IGameController::OnPlayerDisconnect(class CPlayer *pPlayer, const char *pRe
 {
 	pPlayer->OnDisconnect();
 	int ClientId = pPlayer->GetCid();
-	if(Server()->ClientIngame(ClientId))
+	//<schnupp>
+	if(Server()->ClientIngame(ClientId) && !Server()->IsGhost(ClientId))
+	//</schnupp>
 	{
 		char aBuf[512];
 		if(pReason && *pReason)
@@ -697,6 +703,14 @@ int IGameController::GetAutoTeam(int NotThisId)
 
 bool IGameController::CanJoinTeam(int Team, int NotThisId, char *pErrorReason, int ErrorReasonSize)
 {
+	//<schnupp>
+	if(Team != TEAM_SPECTATORS && Server()->IsGhost(NotThisId))
+	{
+		if(pErrorReason)
+			str_copy(pErrorReason, "Ghost mode is active.", ErrorReasonSize);
+		return false;
+	}
+	//</schnupp>
 	const CPlayer *pPlayer = GameServer()->m_apPlayers[NotThisId];
 	if(pPlayer && pPlayer->IsPaused())
 	{
@@ -735,6 +749,10 @@ CClientMask IGameController::GetMaskForPlayerWorldEvent(int Asker, int ExceptId)
 
 void IGameController::DoTeamChange(CPlayer *pPlayer, int Team, bool DoChatMsg)
 {
+	//<schnupp>
+	if(Team != TEAM_SPECTATORS && Server()->IsGhost(pPlayer->GetCid()))
+		return;
+	//</schnupp>
 	if(!IsValidTeam(Team))
 		return;
 

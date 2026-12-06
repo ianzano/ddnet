@@ -24,6 +24,10 @@
 #include <game/server/player.h>
 #include <game/version.h>
 
+//<schnupp>
+#include <schnupp/game/server/account_store.h>
+//</schnupp>
+
 #include <gtest/gtest.h>
 
 #include <limits>
@@ -181,6 +185,89 @@ TEST_F(GameWorld, DebugDummiesConnectAndDrop)
 	EXPECT_TRUE(m_pServer->ClientIngame(FirstDummy));
 	EXPECT_FALSE(m_pServer->ClientIngame(SecondDummy));
 }
+
+//<schnupp>
+TEST_F(GameWorld, GhostPrivacyFollowsRconRoles)
+{
+	g_Config.m_DbgDummies = 3;
+	m_pServer->UpdateDebugDummies(false);
+	const int Ghost = m_pServer->MaxClients() - 1;
+	const int Moderator = Ghost - 1;
+	const int Player = Ghost - 2;
+	m_pServer->m_aClients[Ghost].m_DebugDummy = false;
+	m_pServer->m_aClients[Ghost].m_DiscordAuthLevel = AUTHED_ADMIN;
+	m_pServer->m_aClients[Moderator].m_DiscordAuthLevel = AUTHED_MOD;
+	EXPECT_TRUE(m_pServer->m_aClients[Ghost].IncludedInServerInfo());
+
+	m_pServer->SetGhost(Ghost, true);
+	EXPECT_FALSE(m_pServer->m_aClients[Ghost].IncludedInServerInfo());
+	EXPECT_FALSE(m_pServer->CanSeePlayer(Player, Ghost));
+	EXPECT_FALSE(m_pServer->CanSeePlayer(Moderator, Ghost));
+	EXPECT_TRUE(m_pServer->CanSeePlayer(Ghost, Ghost));
+	int TranslatedId = Ghost;
+	EXPECT_FALSE(m_pServer->Translate(TranslatedId, Player));
+	const char *pGhostName = m_pServer->ClientName(Ghost);
+	EXPECT_FALSE(GameServer()->FindClientIdByName(pGhostName, Moderator).has_value());
+	EXPECT_FALSE(GameServer()->m_pController->CanJoinTeam(TEAM_GAME, Ghost, nullptr, 0));
+	GameServer()->m_apPlayers[Ghost]->SetTeam(TEAM_GAME, true);
+	EXPECT_EQ(GameServer()->m_apPlayers[Ghost]->GetTeam(), TEAM_SPECTATORS);
+	EXPECT_EQ(GameServer()->GetPlayerChar(Ghost), nullptr);
+
+	m_pServer->m_aClients[Ghost].m_DiscordAuthLevel = AUTHED_NO;
+	EXPECT_FALSE(m_pServer->CanSeePlayer(Moderator, Ghost));
+	const int Key = m_pServer->m_AuthManager.AddKey("ghost-test", "test-password", RoleName::MODERATOR);
+	ASSERT_GE(Key, 0);
+	m_pServer->m_aClients[Ghost].m_AuthKey = Key;
+	EXPECT_TRUE(m_pServer->CanSeePlayer(Moderator, Ghost));
+	EXPECT_FALSE(m_pServer->CanSeePlayer(Player, Ghost));
+	m_pServer->SetGhost(Ghost, false);
+	EXPECT_TRUE(m_pServer->m_aClients[Ghost].IncludedInServerInfo());
+	EXPECT_TRUE(m_pServer->CanSeePlayer(Player, Ghost));
+	m_pServer->m_aClients[Ghost].m_DebugDummy = true;
+}
+
+TEST_F(GameWorld, GhostSettingPersistsThroughAccountLogin)
+{
+	m_pServer->DbPool()->RegisterSqliteDatabase(CDbConnectionPool::WRITE, ":memory:");
+	CAccountStore Store(*m_pServer);
+	Store.Init();
+	const auto WaitFor = [](auto Done) {
+		for(int i = 0; i < 1000 && !Done(); ++i)
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		return Done();
+	};
+	ASSERT_TRUE(WaitFor([&Store] {
+		Store.Tick();
+		return Store.Ready();
+	}));
+	auto pRegister = Store.WriteAccount({"GhostTest", "123", "127.0.0.1"}, true, true);
+	ASSERT_TRUE(WaitFor([&] { return pRegister->m_Completed.load(); }));
+	ASSERT_TRUE(pRegister->m_Success && pRegister->m_Matched);
+
+	auto pEnable = Store.WriteGhost("ghosttest", true);
+	ASSERT_TRUE(WaitFor([&] { return pEnable->m_Completed.load(); }));
+	ASSERT_TRUE(pEnable->m_Success && pEnable->m_Matched);
+	auto pLogin = Store.WriteAccount({"GhostTest", "123", "127.0.0.2"}, false, true);
+	ASSERT_TRUE(WaitFor([&] { return pLogin->m_Completed.load(); }));
+	ASSERT_TRUE(pLogin->m_Success && pLogin->m_Matched);
+	EXPECT_TRUE(pLogin->m_Account.m_Ghost);
+
+	auto pDiscord = Store.LookupDiscord("123");
+	ASSERT_NE(pDiscord, nullptr);
+	ASSERT_TRUE(WaitFor([&] { return pDiscord->m_Completed.load(); }));
+	ASSERT_TRUE(pDiscord->m_Success);
+	EXPECT_TRUE(pDiscord->m_Account.m_Ghost);
+
+	auto pDisable = Store.WriteGhost("GhostTest", false);
+	ASSERT_TRUE(WaitFor([&] { return pDisable->m_Completed.load(); }));
+	ASSERT_TRUE(pDisable->m_Success && pDisable->m_Matched);
+	auto pAccount = Store.LookupAccount("GhostTest");
+	ASSERT_NE(pAccount, nullptr);
+	ASSERT_TRUE(WaitFor([&] { return pAccount->m_Completed.load(); }));
+	ASSERT_TRUE(pAccount->m_Success);
+	EXPECT_FALSE(pAccount->m_Account.m_Ghost);
+}
+//</schnupp>
 
 TEST_F(GameWorld, ClosestCharacter)
 {

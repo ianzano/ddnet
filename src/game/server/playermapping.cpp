@@ -95,7 +95,9 @@ void CPlayerMapping::CPlayerMap::InitPlayer(CSixupCfg SixupCfg)
 		Finished = true;
 		for(int i = 0; i < MAX_CLIENTS; i++)
 		{
-			if(!m_pPlayerMapping->GameServer()->m_apPlayers[i])
+			//<schnupp>
+			if(!m_pPlayerMapping->GameServer()->m_apPlayers[i] || !m_pPlayerMapping->Server()->CanSeePlayer(m_ClientId, i))
+			//</schnupp>
 				continue;
 
 			const NETADDR *pAddr = m_pPlayerMapping->Server()->ClientAddr(i);
@@ -181,14 +183,20 @@ void CPlayerMapping::CPlayerMap::InitPlayer(CSixupCfg SixupCfg)
 			continue;
 
 		// update us with other same ip player infos
-		if(PlayerMappingRequired && m_pPlayerMapping->m_aMap[i].m_pReverseMap[i] < MapSize())
+		//<schnupp>
+		if(PlayerMappingRequired && m_pPlayerMapping->m_aMap[i].m_pReverseMap[i] < MapSize() &&
+			m_pPlayerMapping->Server()->CanSeePlayer(m_ClientId, i))
+		//</schnupp>
 		{
 			m_aReserved[i] = true;
 			Add(m_pPlayerMapping->m_aMap[i].m_pReverseMap[i], i);
 		}
 
 		// update other same ip players with our info
-		if(NextIdValid && NextFreeId < m_pPlayerMapping->m_aMap[i].MapSize())
+		//<schnupp>
+		if(NextIdValid && NextFreeId < m_pPlayerMapping->m_aMap[i].MapSize() &&
+			m_pPlayerMapping->Server()->CanSeePlayer(i, m_ClientId))
+		//</schnupp>
 		{
 			m_pPlayerMapping->m_aMap[i].m_aReserved[m_ClientId] = true;
 			m_pPlayerMapping->m_aMap[i].Add(NextFreeId, m_ClientId);
@@ -199,8 +207,11 @@ void CPlayerMapping::CPlayerMap::InitPlayer(CSixupCfg SixupCfg)
 void CPlayerMapping::CPlayerMap::Add(int MapId, int ClientId)
 {
 	dbg_assert(Player(), "invalid player map insertion: player does not exist");
-	if(MapId == -1 || ClientId == -1 || m_pReverseMap[ClientId] == MapId)
+	//<schnupp>
+	if(MapId == -1 || ClientId == -1 || m_pReverseMap[ClientId] == MapId ||
+		!m_pPlayerMapping->Server()->CanSeePlayer(m_ClientId, ClientId))
 		return;
+	//</schnupp>
 
 	Remove(m_pReverseMap[ClientId]);
 
@@ -265,7 +276,9 @@ void CPlayerMapping::CPlayerMap::Update()
 
 		CPlayer *pPlayer = m_pPlayerMapping->GameServer()->m_apPlayers[i];
 
-		if(!m_pPlayerMapping->Server()->ClientIngame(i) || !pPlayer)
+		//<schnupp>
+		if(!m_pPlayerMapping->Server()->ClientIngame(i) || !pPlayer || !m_pPlayerMapping->Server()->CanSeePlayer(m_ClientId, i))
+		//</schnupp>
 		{
 			Remove(m_pReverseMap[i]);
 			m_aReserved[i] = false;
@@ -448,7 +461,18 @@ void CPlayerMapping::UpdatePlayerMap(int ClientId)
 	if(ClientId == -1)
 	{
 		bool Update = Server()->Tick() % Config()->m_SvMapUpdateRate == 0;
-		int ClientCount = Server()->ClientCount();
+		//<schnupp>
+		int ClientCount = 0;
+		std::vector<int> vGhosts;
+		for(int i = 0; i < MAX_CLIENTS; ++i)
+		{
+			if(!Server()->ClientIngame(i))
+				continue;
+			++ClientCount;
+			if(Server()->IsGhost(i))
+				vGhosts.push_back(i);
+		}
+		//</schnupp>
 
 		if(Update)
 		{
@@ -457,7 +481,9 @@ void CPlayerMapping::UpdatePlayerMap(int ClientId)
 			for(int i = 0; i < MAX_CLIENTS; i++)
 			{
 				CPlayer *pPlayer = GameServer()->m_apPlayers[i];
-				if(!pPlayer)
+				//<schnupp>
+				if(!pPlayer || Server()->IsGhost(i))
+				//</schnupp>
 					continue;
 				int DDTeam = GameServer()->GetDDRaceTeam(i);
 				m_aTeamSizes[DDTeam]++;
@@ -467,7 +493,9 @@ void CPlayerMapping::UpdatePlayerMap(int ClientId)
 				if(m_aTeamSizes[Team] <= ms_MaxTeamSizePlayerMap)
 					NumReservableTeamPlayers += m_aTeamSizes[Team];
 			// Starvation is only possible when not every player fits into the legacy id map
-			m_ReserveAnyTeamSlots = ClientCount <= LEGACY_MAX_CLIENTS - 2 || NumReservableTeamPlayers <= ms_MaxTotalTeamSizePlayerMap;
+			//<schnupp>
+			m_ReserveAnyTeamSlots = ClientCount - (int)vGhosts.size() <= LEGACY_MAX_CLIENTS - 2 || NumReservableTeamPlayers <= ms_MaxTotalTeamSizePlayerMap;
+			//</schnupp>
 		}
 
 		for(auto &Map : m_aMap)
@@ -476,7 +504,19 @@ void CPlayerMapping::UpdatePlayerMap(int ClientId)
 				continue;
 
 			// Calculate overhang every tick, not only when the map updates
-			int Overhang = std::max(0, ClientCount - Map.MapSize());
+			//<schnupp>
+			int VisibleClientCount = ClientCount;
+			for(const int Ghost : vGhosts)
+			{
+				if(!Server()->CanSeePlayer(Map.m_ClientId, Ghost))
+				{
+					--VisibleClientCount;
+					Map.Remove(Map.m_pReverseMap[Ghost]);
+					Map.m_aReserved[Ghost] = false;
+				}
+			}
+			int Overhang = std::max(0, VisibleClientCount - Map.MapSize());
+			//</schnupp>
 			if(Overhang != Map.m_TotalOverhang)
 			{
 				const int MaxNumSeeOthers = Map.MaxNumSeeOthers();
@@ -545,8 +585,11 @@ void CPlayerMapping::CPlayerMap::CycleSeeOthers()
 	int MapId = MapSize() - 1;
 	for(int i = 0; i < MAX_CLIENTS; i++)
 	{
-		if(!m_pPlayerMapping->GameServer()->m_apPlayers[i] || m_aWasSeeOthers[i])
+		//<schnupp>
+		if(!m_pPlayerMapping->GameServer()->m_apPlayers[i] || m_aWasSeeOthers[i] ||
+			!m_pPlayerMapping->Server()->CanSeePlayer(m_ClientId, i))
 			continue;
+		//</schnupp>
 		if(Added >= Size)
 			break;
 

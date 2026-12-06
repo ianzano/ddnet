@@ -244,10 +244,14 @@ public:
 	// helper functions
 	CCharacter *GetPlayerChar(int ClientId);
 	const CCharacter *GetPlayerChar(int ClientId) const;
-	const CPlayer *FindPlayerByName(const char *pName) const;
+	//<schnupp>
+	const CPlayer *FindPlayerByName(const char *pName, int Viewer) const;
+	//</schnupp>
 	// Returns `nullptr` if no player is found.
-	CPlayer *FindPlayerByName(const char *pName);
-	std::optional<int> FindClientIdByName(const char *pName) const;
+	//<schnupp>
+	CPlayer *FindPlayerByName(const char *pName, int Viewer);
+	std::optional<int> FindClientIdByName(const char *pName, int Viewer) const;
+	//</schnupp>
 	bool EmulateBug(int Bug) const;
 	std::vector<SSwitchers> &Switchers() { return m_World.m_Core.m_vSwitchers; }
 

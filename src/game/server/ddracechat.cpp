@@ -773,7 +773,9 @@ void CGameContext::ConSwap(IConsole::IResult *pResult, void *pUserData)
 	int TargetClientId = -1;
 	if(pResult->NumArguments() == 1)
 	{
-		TargetClientId = pSelf->FindClientIdByName(pName).value_or(-1);
+		//<schnupp>
+		TargetClientId = pSelf->FindClientIdByName(pName, pResult->m_ClientId).value_or(-1);
+		//</schnupp>
 	}
 	else
 	{
@@ -1131,7 +1133,9 @@ void CGameContext::ConInvite(IConsole::IResult *pResult, void *pUserData)
 	int Team = pController->Teams().m_Core.Team(pResult->m_ClientId);
 	if(Team != TEAM_FLOCK && pController->Teams().IsValidTeamNumber(Team))
 	{
-		int Target = pSelf->FindClientIdByName(pName).value_or(-1);
+		//<schnupp>
+		int Target = pSelf->FindClientIdByName(pName, pResult->m_ClientId).value_or(-1);
+		//</schnupp>
 		if(Target == -1)
 		{
 			log_info("chatresp", "Player not found");
@@ -1286,7 +1290,9 @@ void CGameContext::ConJoin(IConsole::IResult *pResult, void *pUserData)
 		return;
 
 	const char *pName = pResult->GetString(0);
-	int Target = pSelf->FindClientIdByName(pName).value_or(-1);
+	//<schnupp>
+	int Target = pSelf->FindClientIdByName(pName, pResult->m_ClientId).value_or(-1);
+	//</schnupp>
 	if(Target == -1)
 	{
 		log_info("chatresp", "Player not found");
@@ -1482,7 +1488,9 @@ void CGameContext::ConSayTime(IConsole::IResult *pResult, void *pUserData)
 
 	if(pResult->NumArguments() > 0)
 	{
-		ClientId = pSelf->FindClientIdByName(pResult->GetString(0)).value_or(-1);
+		//<schnupp>
+		ClientId = pSelf->FindClientIdByName(pResult->GetString(0), pResult->m_ClientId).value_or(-1);
+		//</schnupp>
 		if(ClientId == -1)
 			return;
 
@@ -1749,7 +1757,9 @@ void CGameContext::ConTeleTo(IConsole::IResult *pResult, void *pUserData)
 	}
 	else
 	{
-		const CPlayer *pDestPlayer = pSelf->FindPlayerByName(pResult->GetString(0));
+		//<schnupp>
+		const CPlayer *pDestPlayer = pSelf->FindPlayerByName(pResult->GetString(0), pResult->m_ClientId);
+		//</schnupp>
 		if(!pDestPlayer)
 		{
 			pSelf->SendChatTarget(pCallingPlayer->GetCid(), "No player with this name found.");
@@ -1867,7 +1877,9 @@ void CGameContext::ConTeleCursor(IConsole::IResult *pResult, void *pUserData)
 	}
 	else if(pResult->NumArguments() > 0)
 	{
-		const CPlayer *pPlayerTo = pSelf->FindPlayerByName(pResult->GetString(0));
+		//<schnupp>
+		const CPlayer *pPlayerTo = pSelf->FindPlayerByName(pResult->GetString(0), pResult->m_ClientId);
+		//</schnupp>
 		if(!pPlayerTo)
 		{
 			pSelf->SendChatTarget(pPlayer->GetCid(), "No player with this name found.");

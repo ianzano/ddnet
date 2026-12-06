@@ -288,6 +288,10 @@ public:
 		// console and server demo pseudo clients operate on untranslated ids (SERVER_DEMO_CLIENT == IConsole::CLIENT_ID_UNSPECIFIED)
 		if(ClientId == SERVER_DEMO_CLIENT || ClientId == IConsole::CLIENT_ID_GAME || ClientId == IConsole::CLIENT_ID_NO_GAME)
 			return true;
+		//<schnupp>
+		if(!CanSeePlayer(ClientId, Target))
+			return false;
+		//</schnupp>
 		if(ClientSupportsServerMaxClients(ClientId))
 			return true;
 		if(Target < 0 || Target >= MAX_CLIENTS)
@@ -304,17 +308,25 @@ public:
 		// console and server demo pseudo clients operate on untranslated ids (SERVER_DEMO_CLIENT == IConsole::CLIENT_ID_UNSPECIFIED)
 		if(ClientId == SERVER_DEMO_CLIENT || ClientId == IConsole::CLIENT_ID_GAME || ClientId == IConsole::CLIENT_ID_NO_GAME)
 			return true;
+		//<schnupp>
 		if(ClientSupportsServerMaxClients(ClientId))
-			return true;
+			return CanSeePlayer(ClientId, Target);
+		//</schnupp>
 		if(Target < 0 || Target >= GetMaxClients(ClientId))
 			return false;
 		int *pMap = GetIdMap(ClientId);
 		if(pMap[Target] == -1)
 			return false;
 		Target = pMap[Target];
-		return true;
+		//<schnupp>
+		return CanSeePlayer(ClientId, Target);
+		//</schnupp>
 	}
 
+	//<schnupp>
+	virtual bool IsGhost(int ClientId) const { return false; }
+	virtual bool CanSeePlayer(int Viewer, int Target) const { return true; }
+	//</schnupp>
 	virtual bool WouldClientNameChange(int ClientId, const char *pNameRequest) = 0;
 	virtual bool WouldClientClanChange(int ClientId, const char *pClanRequest) = 0;
 	virtual void SetClientName(int ClientId, const char *pName) = 0;

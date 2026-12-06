@@ -74,6 +74,7 @@ private:
 	std::array<CSession, MAX_CLIENTS> m_aSessions;
 	std::vector<std::shared_ptr<CHistoryResult>> m_vHistoryQueries;
 	std::deque<CDiscordLookup> m_DiscordLookups;
+	std::deque<std::shared_ptr<CAccountStore::CWriteResult>> m_GhostWrites;
 	int64_t m_NextPoll = 0;
 	std::array<int64_t, 10000> m_aCodeExpires{};
 	std::string m_BotName = "the server's Discord bot";
@@ -82,6 +83,9 @@ private:
 	static void ConAuthenticate(IConsole::IResult *pResult, void *pUserData);
 	static void ConDiscordBotName(IConsole::IResult *pResult, void *pUserData);
 	static void ConConfirm(IConsole::IResult *pResult, void *pUserData);
+	static void ConGhost(IConsole::IResult *pResult, void *pUserData);
+	void ApplyGhost(CGameContext &Game, int ClientId, bool Enabled);
+	void FinishGhostWrites(CGameContext &Game);
 	void Request(CGameContext &Game, int ClientId, const char *pName, bool Register);
 	void FinishRequest(CGameContext &Game, int ClientId);
 	void CheckJoin(CGameContext &Game, int ClientId, int64_t Now);

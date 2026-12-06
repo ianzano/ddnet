@@ -15,6 +15,7 @@
 
 #include <game/server/entities/character.h>
 #include <game/server/gamecontext.h>
+#include <game/server/gamecontroller.h>
 #include <game/server/player.h>
 #include <game/server/score.h>
 
@@ -124,7 +125,96 @@ void CAccounts::RegisterCommands(CGameContext &Game, IConsole &Console)
 	Console.Register("register", "s[username]", CFGFLAG_CHAT, ConAuthenticate<true>, &Game, "Register an account via Discord DM");
 	Console.Register("login", "s[username]", CFGFLAG_CHAT, ConAuthenticate<false>, &Game, "Log in to an account via Discord DM");
 	Console.Register("confirm", "s[discord-username]", CFGFLAG_CHAT, ConConfirm, &Game, "Confirm the Discord user for your registration");
+	Console.Register("ghost", "s[username] i[0|1]", CFGFLAG_SERVER, ConGhost, this, "Enable or disable ghost mode for a DDNet account");
 	Console.Register("schnupp_account_discord_bot", "r[name]", CFGFLAG_SERVER, ConDiscordBotName, this, "Discord bot name to show in account instructions");
+}
+
+void CAccounts::ConGhost(IConsole::IResult *pResult, void *pUserData)
+{
+	auto &Accounts = *static_cast<CAccounts *>(pUserData);
+	if(!Accounts.m_Server.IsRconAuthedAdmin(pResult->m_ClientId))
+	{
+		log_info("accounts", "Ghost settings require administrator access.");
+		return;
+	}
+	const char *pName = pResult->GetString(0);
+	const int Enabled = pResult->GetInteger(1);
+	if(!ValidName(pName) || (Enabled != 0 && Enabled != 1))
+	{
+		log_info("accounts", "Usage: ghost <username> <0|1>");
+		return;
+	}
+	if(!Accounts.m_Store.Ready() || Accounts.m_GhostWrites.size() >= 16)
+	{
+		log_info("accounts", "Account settings are busy or unavailable. Try again shortly.");
+		return;
+	}
+	Accounts.m_GhostWrites.push_back(Accounts.m_Store.WriteGhost(pName, Enabled == 1));
+	log_info("accounts", "Ghost setting update queued for %s.", pName);
+}
+
+void CAccounts::ApplyGhost(CGameContext &Game, int ClientId, bool Enabled)
+{
+	if(m_Server.IsGhost(ClientId) == Enabled)
+		return;
+
+	m_Server.SetGhost(ClientId, Enabled);
+	if(!Enabled || !m_Server.ClientIngame(ClientId) || !Game.m_apPlayers[ClientId])
+		return;
+
+	CPlayer &Player = *Game.m_apPlayers[ClientId];
+	Player.m_Moderating = false;
+	Player.m_LastWhisperTo = -1;
+	Game.m_VoteUpdate = true;
+	if(Game.m_VoteCloseTime && Game.m_VoteCreator == ClientId)
+		Game.EndVote();
+	if(Player.GetTeam() != TEAM_SPECTATORS)
+		Player.SetTeam(TEAM_SPECTATORS, false);
+	Game.m_World.RemoveEntitiesFromPlayers(&ClientId, 1);
+}
+
+void CAccounts::FinishGhostWrites(CGameContext &Game)
+{
+	while(!m_GhostWrites.empty() && m_GhostWrites.front()->m_Completed.load())
+	{
+		const auto pResult = std::move(m_GhostWrites.front());
+		m_GhostWrites.pop_front();
+		const CAccount &Account = pResult->m_Account;
+		if(!pResult->m_Success || !pResult->m_Matched)
+		{
+			log_info("accounts", "Could not update ghost setting for %s (%s).", Account.m_Name.c_str(), pResult->m_Success ? "account not found" : "database error");
+			continue;
+		}
+		for(int ClientId = 0; ClientId < MAX_CLIENTS; ++ClientId)
+		{
+			auto &Session = m_aSessions[ClientId];
+			if(Session.m_pJoin && Session.m_pJoin->m_Completed.load() && Session.m_pJoin->m_Account.m_Name == Account.m_Name)
+				Session.m_pJoin->m_Account.m_Ghost = Account.m_Ghost;
+			if(Session.m_pWrite && Session.m_pWrite->m_Completed.load() && Session.m_pWrite->m_Account.m_Name == Account.m_Name)
+				Session.m_pWrite->m_Account.m_Ghost = Account.m_Ghost;
+			if(Session.m_AccountName != Account.m_Name || m_Server.IsGhost(ClientId) == Account.m_Ghost)
+				continue;
+
+			ApplyGhost(Game, ClientId, Account.m_Ghost);
+			const CPlayer *pPlayer = Game.m_apPlayers[ClientId];
+			if(!m_Server.ClientIngame(ClientId) || !pPlayer)
+				continue;
+
+			char aMessage[MAX_CHAT_LENGTH];
+			const char *pName = m_Server.ClientName(ClientId);
+			if(Account.m_Ghost)
+				str_format(aMessage, sizeof(aMessage), "'%s' has left the game", pName);
+			else
+				str_format(aMessage, sizeof(aMessage), "'%s' entered and joined the %s", pName, Game.m_pController->GetTeamName(pPlayer->GetTeam()));
+			Game.SendChat(-1, TEAM_ALL, aMessage);
+		}
+		for(auto &Lookup : m_DiscordLookups)
+		{
+			if(Lookup.m_pResult->m_Completed.load() && Lookup.m_pResult->m_Name == Account.m_Name)
+				Lookup.m_pResult->m_Account.m_Ghost = Account.m_Ghost;
+		}
+		log_info("accounts", "Ghost mode for %s is %s.", Account.m_Name.c_str(), Account.m_Ghost ? "enabled" : "disabled");
+	}
 }
 
 void CAccounts::ConConfirm(IConsole::IResult *pResult, void *pUserData)
@@ -161,6 +251,8 @@ bool CAccounts::TakeDiscordMessage(CDiscordChatBridge::CIncomingMessage &Message
 			}
 			continue;
 		}
+		if(Lookup.m_Message.m_RconAuthLevel == AUTHED_NO && Lookup.m_pResult->m_Account.m_Ghost)
+			continue;
 		Message = std::move(Lookup.m_Message);
 		Message.m_Name = std::move(Lookup.m_pResult->m_Name);
 		return true;
@@ -226,6 +318,7 @@ void CAccounts::ResetClient(int ClientId, bool KeepLogin)
 	Session.m_JoinDeadline = 0;
 	if(!KeepLogin)
 	{
+		m_Server.SetGhost(ClientId, false);
 		m_Discord.Staff().ResetClient(ClientId);
 		Session = {};
 	}
@@ -244,6 +337,7 @@ void CAccounts::SetJoinName(int ClientId, const char *pRequestedName)
 		m_Discord.Staff().ResetClient(ClientId);
 	Session.m_AccountName.clear();
 	Session.m_DiscordId.clear();
+	m_Server.SetGhost(ClientId, false);
 
 	for(int Offset = 0; Offset < 9000; ++Offset)
 	{
@@ -376,7 +470,8 @@ void CAccounts::FinishRequest(CGameContext &Game, int ClientId)
 		return Tell("That account does not exist.");
 	if(!Session.m_RegisterRequest)
 		Session.m_PendingName = Account.m_Name;
-	if(!NameAvailable(ClientId, Session.m_PendingName.c_str()))
+	// Require Discord verification before reporting whether a ghost account is in use.
+	if(!Account.m_Ghost && !NameAvailable(ClientId, Session.m_PendingName.c_str()))
 		return Tell("That name is not available.");
 
 	if(!Session.m_RegisterRequest)
@@ -472,7 +567,10 @@ void CAccounts::Finish(CGameContext &Game, int ClientId, const CAccountStore::CW
 	if(!Register)
 	{
 		char aMessage[MAX_CHAT_LENGTH];
-		str_format(aMessage, sizeof(aMessage), "%s is now logged in as %s.", aPreviousName, Name.c_str());
+		if(Account.m_Ghost)
+			str_format(aMessage, sizeof(aMessage), "'%s' has left the game", aPreviousName);
+		else
+			str_format(aMessage, sizeof(aMessage), "%s is now logged in as %s.", aPreviousName, Name.c_str());
 		Game.SendChat(-1, TEAM_ALL, aMessage, -1);
 	}
 }
@@ -482,6 +580,7 @@ void CAccounts::ApplyAccount(CGameContext &Game, int ClientId, const CAccount &A
 	CSession &Session = m_aSessions[ClientId];
 	Session.m_AccountName = Account.m_Name;
 	Session.m_DiscordId = Account.m_DiscordId;
+	ApplyGhost(Game, ClientId, Account.m_Ghost);
 	if(!m_Server.HasLocalRconAuth(ClientId))
 		m_Discord.Staff().SetAccount(ClientId, Account.m_DiscordId);
 	m_Server.SetClientName(ClientId, Account.m_Name.c_str());
@@ -571,6 +670,7 @@ void CAccounts::Tick(CGameContext &Game)
 		}
 	}
 
+	FinishGhostWrites(Game);
 	if(!Poll)
 		return;
 	CDiscordChatBridge::CAccountCode Message;

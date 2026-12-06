@@ -167,8 +167,11 @@ void CServerBan::ConBanExt(IConsole::IResult *pResult, void *pUser)
 		int ClientId = str_toint(pStr);
 		if(pResult->m_ClientId >= 0 && !pThis->Server()->ClientSupportsServerMaxClients(pResult->m_ClientId))
 			pThis->Console()->Print(IConsole::OUTPUT_LEVEL_STANDARD, "net_ban", "ban error (use a more recent DDNet client)");
-		else if(ClientId < 0 || ClientId >= MAX_CLIENTS || pThis->Server()->m_aClients[ClientId].m_State == CServer::CClient::STATE_EMPTY)
+		//<schnupp>
+		else if(ClientId < 0 || ClientId >= MAX_CLIENTS || pThis->Server()->m_aClients[ClientId].m_State == CServer::CClient::STATE_EMPTY ||
+			!pThis->Server()->CanSeePlayer(pResult->m_ClientId, ClientId))
 			pThis->Console()->Print(IConsole::OUTPUT_LEVEL_STANDARD, "net_ban", "ban error (invalid client id)");
+		//</schnupp>
 		else
 			pThis->BanAddr(pThis->Server()->ClientAddr(ClientId), Minutes * 60, pReason, false);
 	}
@@ -534,7 +537,10 @@ void CServer::SetClientFlags(int ClientId, int Flags)
 
 void CServer::Kick(int ClientId, const char *pReason)
 {
-	if(ClientId < 0 || ClientId >= MAX_CLIENTS || m_aClients[ClientId].m_State == CClient::STATE_EMPTY)
+	//<schnupp>
+	if(ClientId < 0 || ClientId >= MAX_CLIENTS || m_aClients[ClientId].m_State == CClient::STATE_EMPTY ||
+		!CanSeePlayer(m_RconClientId, ClientId))
+	//</schnupp>
 	{
 		Console()->Print(IConsole::OUTPUT_LEVEL_STANDARD, "server", "invalid client id to kick");
 		return;
@@ -871,7 +877,9 @@ int CServer::DistinctClientCount() const
 	for(int i = 0; i < MAX_CLIENTS; i++)
 	{
 		// connecting clients with spoofed ips can clog slots without being ingame
-		apAddresses[i] = ClientIngame(i) ? ClientAddr(i) : nullptr;
+		//<schnupp>
+		apAddresses[i] = ClientIngame(i) && !IsGhost(i) ? ClientAddr(i) : nullptr;
+		//</schnupp>
 	}
 
 	int ClientCount = 0;
@@ -3839,8 +3847,10 @@ void CServer::ConStatus(IConsole::IResult *pResult, void *pUser)
 
 	for(int i = 0; i < MAX_CLIENTS; i++)
 	{
-		if(pThis->m_aClients[i].m_State == CClient::STATE_EMPTY)
+		//<schnupp>
+		if(pThis->m_aClients[i].m_State == CClient::STATE_EMPTY || !pThis->CanSeePlayer(pResult->m_ClientId, i))
 			continue;
+		//</schnupp>
 
 		if(!str_utf8_find_nocase(pThis->m_aClients[i].m_aName, pName))
 			continue;

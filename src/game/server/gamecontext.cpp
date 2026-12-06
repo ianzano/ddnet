@@ -218,7 +218,9 @@ std::optional<std::vector<int>> CGameContext::ClientsForVictim(int ClientId, con
 		const int MaxClients = pSelf->Server()->MaxClients();
 		for(int i = 0; i < MaxClients; i++)
 		{
-			if(!pSelf->Server()->ClientIngame(i))
+			//<schnupp>
+			if(!pSelf->Server()->ClientIngame(i) || !pSelf->Server()->CanSeePlayer(ClientId, i))
+			//</schnupp>
 				continue;
 
 			vClientIds.emplace_back(i);
@@ -261,30 +263,31 @@ const CCharacter *CGameContext::GetPlayerChar(int ClientId) const
 	return m_apPlayers[ClientId]->GetCharacter();
 }
 
-const CPlayer *CGameContext::FindPlayerByName(const char *pName) const
+//<schnupp>
+const CPlayer *CGameContext::FindPlayerByName(const char *pName, int Viewer) const
 {
-	std::optional<int> ClientId = FindClientIdByName(pName);
+	std::optional<int> ClientId = FindClientIdByName(pName, Viewer);
 	if(!ClientId.has_value())
 		return nullptr;
 	return m_apPlayers[ClientId.value()];
 }
 
-CPlayer *CGameContext::FindPlayerByName(const char *pName)
+CPlayer *CGameContext::FindPlayerByName(const char *pName, int Viewer)
 {
-	std::optional<int> ClientId = FindClientIdByName(pName);
+	std::optional<int> ClientId = FindClientIdByName(pName, Viewer);
 	if(!ClientId.has_value())
 		return nullptr;
 	return m_apPlayers[ClientId.value()];
 }
 
-std::optional<int> CGameContext::FindClientIdByName(const char *pName) const
+std::optional<int> CGameContext::FindClientIdByName(const char *pName, int Viewer) const
 {
 	if(!pName)
 		return std::nullopt;
 
 	for(int ClientId = 0; ClientId < MAX_CLIENTS; ClientId++)
 	{
-		if(!Server()->ClientIngame(ClientId))
+		if(!Server()->ClientIngame(ClientId) || !Server()->CanSeePlayer(Viewer, ClientId))
 			continue;
 		if(str_comp(pName, Server()->ClientName(ClientId)))
 			continue;
@@ -293,6 +296,7 @@ std::optional<int> CGameContext::FindClientIdByName(const char *pName) const
 	}
 	return std::nullopt;
 }
+//</schnupp>
 
 bool CGameContext::EmulateBug(int Bug) const
 {
@@ -723,6 +727,10 @@ void CGameContext::SendChatTeam(int Team, const char *pText) const
 
 void CGameContext::SendChat(int ChatterClientId, int Team, const char *pText, int SpamProtectionClientId, int VersionFlags)
 {
+	//<schnupp>
+	if(Server()->IsGhost(ChatterClientId) || Server()->IsGhost(SpamProtectionClientId))
+		return;
+	//</schnupp>
 	dbg_assert(ChatterClientId >= -1 && ChatterClientId < MAX_CLIENTS, "ChatterClientId invalid: %d", ChatterClientId);
 
 	if(SpamProtectionClientId >= 0 && SpamProtectionClientId < MAX_CLIENTS)
@@ -1371,7 +1379,9 @@ void CGameContext::OnTick()
 				bool SinglePlayer = true;
 				for(int i = 0; i < MAX_CLIENTS; i++)
 				{
-					if(m_apPlayers[i])
+					//<schnupp>
+					if(m_apPlayers[i] && !Server()->IsGhost(i))
+					//</schnupp>
 					{
 						apAddresses[i] = Server()->ClientAddr(i);
 						if(!pFirstAddress)
@@ -1390,8 +1400,10 @@ void CGameContext::OnTick()
 				int64_t Now = Server()->Tick();
 				for(int i = 0; i < MAX_CLIENTS; i++)
 				{
-					if(!m_apPlayers[i] || aVoteChecked[i])
+					//<schnupp>
+					if(!apAddresses[i] || aVoteChecked[i])
 						continue;
+					//</schnupp>
 
 					if((IsKickVote() || IsSpecVote()) && (m_apPlayers[i]->GetTeam() == TEAM_SPECTATORS ||
 										     (GetPlayerChar(m_VoteCreator) && GetPlayerChar(i) &&
@@ -1420,8 +1432,10 @@ void CGameContext::OnTick()
 					// check for more players with the same ip (only use the vote of the one who voted first)
 					for(int j = i + 1; j < MAX_CLIENTS; j++)
 					{
-						if(!m_apPlayers[j] || aVoteChecked[j] || net_addr_comp_noport(apAddresses[j], apAddresses[i]) != 0)
+						//<schnupp>
+						if(!apAddresses[j] || aVoteChecked[j] || net_addr_comp_noport(apAddresses[j], apAddresses[i]) != 0)
 							continue;
+						//</schnupp>
 
 						// count the latest vote by this ip
 						if(CurVotePos < m_apPlayers[j]->m_VotePos)
@@ -2320,13 +2334,22 @@ void CGameContext::OnMessage(int MsgId, CUnpacker *pUnpacker, int ClientId)
 		switch(MsgId)
 		{
 		case NETMSGTYPE_CL_SAY:
-			OnSayNetMessage(static_cast<CNetMsg_Cl_Say *>(pRawMsg), ClientId, pUnpacker);
+			//<schnupp>
+			if(!Server()->IsGhost(ClientId))
+				OnSayNetMessage(static_cast<CNetMsg_Cl_Say *>(pRawMsg), ClientId, pUnpacker);
+			//</schnupp>
 			break;
 		case NETMSGTYPE_CL_CALLVOTE:
-			OnCallVoteNetMessage(static_cast<CNetMsg_Cl_CallVote *>(pRawMsg), ClientId);
+			//<schnupp>
+			if(!Server()->IsGhost(ClientId))
+				OnCallVoteNetMessage(static_cast<CNetMsg_Cl_CallVote *>(pRawMsg), ClientId);
+			//</schnupp>
 			break;
 		case NETMSGTYPE_CL_VOTE:
-			OnVoteNetMessage(static_cast<CNetMsg_Cl_Vote *>(pRawMsg), ClientId);
+			//<schnupp>
+			if(!Server()->IsGhost(ClientId))
+				OnVoteNetMessage(static_cast<CNetMsg_Cl_Vote *>(pRawMsg), ClientId);
+			//</schnupp>
 			break;
 		case NETMSGTYPE_CL_SETTEAM:
 			OnSetTeamNetMessage(static_cast<CNetMsg_Cl_SetTeam *>(pRawMsg), ClientId);
@@ -5118,7 +5141,9 @@ void CGameContext::Whisper(int ClientId, char *pStr)
 			*pDst = '\0';
 			pStr++;
 
-			Victim = FindClientIdByName(pName).value_or(-1);
+			//<schnupp>
+			Victim = FindClientIdByName(pName, ClientId).value_or(-1);
+			//</schnupp>
 		}
 	}
 	else
@@ -5135,7 +5160,9 @@ void CGameContext::Whisper(int ClientId, char *pStr)
 			{
 				pStr[0] = '\0';
 
-				Victim = FindClientIdByName(pName).value_or(-1);
+				//<schnupp>
+				Victim = FindClientIdByName(pName, ClientId).value_or(-1);
+				//</schnupp>
 
 				pStr[0] = ' ';
 				if(Victim != -1)
@@ -5179,6 +5206,13 @@ int CGameContext::WhisperRecordFlag(int ClientId) const
 
 void CGameContext::WhisperId(int ClientId, int VictimId, const char *pMessage)
 {
+	//<schnupp>
+	if(!Server()->CanSeePlayer(ClientId, VictimId) || !Server()->CanSeePlayer(VictimId, ClientId))
+	{
+		SendChatTarget(ClientId, "No player with that name found.");
+		return;
+	}
+	//</schnupp>
 	dbg_assert(CheckClientId(ClientId) && m_apPlayers[ClientId] != nullptr, "ClientId invalid");
 	dbg_assert(CheckClientId(VictimId) && m_apPlayers[VictimId] != nullptr, "VictimId invalid");
 
@@ -5262,7 +5296,9 @@ void CGameContext::List(int ClientId, const char *pFilter)
 	SendChatTarget(ClientId, aBuf);
 	for(int i = 0; i < MAX_CLIENTS; i++)
 	{
-		if(m_apPlayers[i])
+		//<schnupp>
+		if(m_apPlayers[i] && Server()->CanSeePlayer(ClientId, i))
+		//</schnupp>
 		{
 			Total++;
 			const char *pName = Server()->ClientName(i);

@@ -576,8 +576,10 @@ void CGameContext::ConForcePause(IConsole::IResult *pResult, void *pUserData)
 void CGameContext::ConModerate(IConsole::IResult *pResult, void *pUserData)
 {
 	CGameContext *pSelf = (CGameContext *)pUserData;
-	if(!CheckClientId(pResult->m_ClientId))
+	//<schnupp>
+	if(!CheckClientId(pResult->m_ClientId) || pSelf->Server()->IsGhost(pResult->m_ClientId))
 		return;
+	//</schnupp>
 
 	bool HadModerator = pSelf->PlayerModerating();
 

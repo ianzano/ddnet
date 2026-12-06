@@ -78,6 +78,17 @@ int CDiscordStaff::RconAuthLevel(const json_value *pMessage) const
 	return AuthLevelFromRoles(MemberRoles(json_object_get(pMessage, "member")));
 }
 
+std::optional<int> CDiscordStaff::KnownAuthLevel(int ClientId)
+{
+	if(!Enabled())
+		return std::nullopt;
+	std::lock_guard Lock(m_Mutex);
+	const auto &Session = m_aSessions[ClientId];
+	if(!m_Connected || !m_GuildAvailable || Session.m_DiscordId.empty() || Session.m_NeedsLookup)
+		return std::nullopt;
+	return Level(ClientId);
+}
+
 std::string CDiscordStaff::TakeGatewayRequest()
 {
 	std::lock_guard Lock(m_Mutex);

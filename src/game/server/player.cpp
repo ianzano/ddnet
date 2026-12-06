@@ -331,6 +331,10 @@ void CPlayer::PostPostTick()
 
 void CPlayer::Snap(int SnappingClient)
 {
+	//<schnupp>
+	if(SnappingClient == SERVER_DEMO_CLIENT && Server()->IsGhost(m_ClientId))
+		return;
+	//</schnupp>
 	if(!Server()->ClientIngame(m_ClientId))
 		return;
 
@@ -430,12 +434,15 @@ void CPlayer::Snap(int SnappingClient)
 				int SpectatorCount = 0;
 				for(auto &pPlayer : GameServer()->m_apPlayers)
 				{
-					if(!pPlayer || !pPlayer->m_EnableSpectatorCount || pPlayer->m_ClientId == m_ClientId || pPlayer->m_Afk ||
+					//<schnupp>
+					if(!pPlayer || !Server()->CanSeePlayer(m_ClientId, pPlayer->m_ClientId) ||
+						!pPlayer->m_EnableSpectatorCount || pPlayer->m_ClientId == m_ClientId || pPlayer->m_Afk ||
 						(Server()->IsRconAuthed(pPlayer->m_ClientId) && Server()->HasAuthHidden(pPlayer->m_ClientId)) ||
 						!(pPlayer->m_Paused || pPlayer->m_Team == TEAM_SPECTATORS))
 					{
 						continue;
 					}
+					//</schnupp>
 
 					if(pPlayer->m_SpectatorId == m_ClientId)
 					{
@@ -740,7 +747,14 @@ CCharacter *CPlayer::ForceSpawn(vec2 Pos)
 
 void CPlayer::SetTeam(int Team, bool DoChatMsg)
 {
-	KillCharacter();
+	//<schnupp>
+	if(Server()->IsGhost(m_ClientId))
+	{
+		Team = TEAM_SPECTATORS;
+		DoChatMsg = false;
+	}
+	KillCharacter(WEAPON_GAME, !Server()->IsGhost(m_ClientId));
+	//</schnupp>
 
 	m_Team = Team;
 	m_LastSetTeam = Server()->Tick();
@@ -815,6 +829,10 @@ bool CPlayer::SetTimerType(int TimerType)
 
 void CPlayer::TryRespawn()
 {
+	//<schnupp>
+	if(Server()->IsGhost(m_ClientId))
+		return;
+	//</schnupp>
 	vec2 SpawnPos;
 
 	if(!GameServer()->m_pController->CanSpawn(m_Team, &SpawnPos, m_ClientId))
@@ -993,7 +1011,9 @@ bool CPlayer::IsPlaying() const
 
 void CPlayer::SpectatePlayerName(const char *pName)
 {
-	auto ClientId = GameServer()->FindClientIdByName(pName);
+	//<schnupp>
+	auto ClientId = GameServer()->FindClientIdByName(pName, m_ClientId);
+	//</schnupp>
 	if(!ClientId.has_value())
 		return;
 
@@ -1002,7 +1022,9 @@ void CPlayer::SpectatePlayerName(const char *pName)
 
 void CPlayer::SetSpectatorId(int Id)
 {
-	m_SpectatorId = Id;
+	//<schnupp>
+	m_SpectatorId = Server()->CanSeePlayer(m_ClientId, Id) ? Id : SPEC_FREEVIEW;
+	//</schnupp>
 	GameServer()->m_PlayerMapping.ResetSeeOthers(m_ClientId);
 }
 
@@ -1022,6 +1044,10 @@ void CPlayer::ProcessScoreResult(CScorePlayerResult &Result)
 			break;
 		case CScorePlayerResult::ALL:
 		{
+			//<schnupp>
+			if(Server()->IsGhost(m_ClientId))
+				break;
+			//</schnupp>
 			bool PrimaryMessage = true;
 			for(auto &aMessage : Result.m_Data.m_aaMessages)
 			{
@@ -1039,7 +1065,9 @@ void CPlayer::ProcessScoreResult(CScorePlayerResult &Result)
 			break;
 		}
 		case CScorePlayerResult::BROADCAST:
-			if(Result.m_Data.m_aBroadcast[0] != 0)
+			//<schnupp>
+			if(Result.m_Data.m_aBroadcast[0] != 0 && !Server()->IsGhost(m_ClientId))
+			//</schnupp>
 				GameServer()->SendBroadcast(Result.m_Data.m_aBroadcast, -1);
 			break;
 		case CScorePlayerResult::MAP_VOTE:

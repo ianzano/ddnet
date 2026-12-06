@@ -25,6 +25,14 @@ Account names use 1–15 ASCII letters, digits, underscores or hyphens. Names ar
 
 Changing the client nickname in-game has no effect on the server. An original Teeworlds 0.7 client can retain its previous local name display until the next join because 0.7 lacks a local rename message.
 
+## Ghost mode
+
+An administrator can run `ghost <username> 1` in RCON to enable ghost mode for a registered account. Use `ghost <username> 0` to disable it. The setting is stored in the account database, applies to an existing session after the write succeeds and survives a restart.
+
+Enabling ghost mode for an online player sends the usual disconnect message. Disabling it sends the usual join message.
+
+An IP login to a ghost account is silent. When a guest signs into a ghost account with `/login`, the guest appears to leave the game. Ghosts spectate without a tee, player chat or vote participation. They are excluded from the public server list. Regular players cannot find them through the scoreboard, player lists or name completion. Moderators can see ghosts below administrator level once the ghost's staff role has been resolved. Administrators can see ghosts in-game.
+
 ## Discord staff access
 
 Enable **Server Members Intent** for the existing bot in the Discord Developer Portal and invite it to the Discord server whose roles you want to use. Set the server ID and role IDs in `autoexec_server.cfg`. Restart after changing these settings.

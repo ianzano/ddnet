@@ -9,6 +9,8 @@
 
 #include <generated/protocol7.h>
 
+#include <schnupp/game/server/discord_chat_bridge.h>
+
 #include <utility>
 
 namespace
@@ -43,6 +45,32 @@ namespace
 bool CServer::HasLocalRconAuth(int ClientId) const
 {
 	return m_aClients[ClientId].m_AuthKey >= 0;
+}
+
+bool CServer::IsGhost(int ClientId) const
+{
+	return ClientId >= 0 && ClientId < MAX_CLIENTS && m_aClients[ClientId].m_Ghost;
+}
+
+bool CServer::CanSeePlayer(int Viewer, int Target) const
+{
+	if(Viewer == Target || !IsGhost(Target))
+		return true;
+	if(Viewer >= 0 && !ClientIngame(Viewer))
+		return false;
+	const int ViewerAuth = GetAuthedState(Viewer);
+	if(ViewerAuth == AUTHED_ADMIN)
+		return true;
+	return ViewerAuth == AUTHED_MOD && GetAuthedState(Target) < AUTHED_ADMIN &&
+	       (HasLocalRconAuth(Target) || m_pDiscordChatBridge->Staff().KnownAuthLevel(Target).value_or(AUTHED_ADMIN) < AUTHED_ADMIN);
+}
+
+void CServer::SetGhost(int ClientId, bool Enabled)
+{
+	if(m_aClients[ClientId].m_Ghost == Enabled)
+		return;
+	m_aClients[ClientId].m_Ghost = Enabled;
+	ExpireServerInfo();
 }
 
 std::string CServer::ExecuteDiscordRcon(int AuthLevel, const char *pDiscordId, const char *pCommand)

@@ -705,7 +705,9 @@ bool CSaveTeam::Load(CGameContext *pGameServer, int Team, bool KeepCurrentWeakSt
 			if(pGameServer->m_apPlayers[ClientId] && pTeams->m_Core.Team(ClientId) == Team)
 			{
 				CCharacter *pChr = MatchCharacter(pGameServer, m_pSavedTees[i].GetClientId(), i, KeepCurrentWeakStrong);
-				ContainsInvalidPlayer |= !m_pSavedTees[i].Load(pChr, Team);
+				//<schnupp>
+				ContainsInvalidPlayer |= !pChr || !m_pSavedTees[i].Load(pChr, Team);
+				//</schnupp>
 			}
 		}
 	}
@@ -735,6 +737,10 @@ bool CSaveTeam::Load(CGameContext *pGameServer, int Team, bool KeepCurrentWeakSt
 
 CCharacter *CSaveTeam::MatchCharacter(CGameContext *pGameServer, int ClientId, int SaveId, bool KeepCurrentCharacter) const
 {
+	//<schnupp>
+	if(pGameServer->Server()->IsGhost(ClientId))
+		return nullptr;
+	//</schnupp>
 	if(KeepCurrentCharacter && pGameServer->m_apPlayers[ClientId]->GetCharacter())
 	{
 		// keep old character to retain current weak/strong order

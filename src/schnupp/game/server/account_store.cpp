@@ -78,7 +78,9 @@ namespace
 		{
 			const auto Key = NameKey(pName);
 			bool End;
-			if(!Prepare("SELECT name, discord_id, ip FROM " + m_Table + " WHERE name_key=?", {Key.c_str()}) || !Step(End))
+			if(!Prepare("SELECT a.name, a.discord_id, a.ip, EXISTS(SELECT 1 FROM " + m_Table + "_ghost g WHERE g.name_key=a.name_key) FROM " +
+					   m_Table + " a WHERE a.name_key=?", {Key.c_str()}) ||
+				!Step(End))
 				return false;
 			if(!End)
 			{
@@ -88,20 +90,24 @@ namespace
 				m_Db.GetString(1, aName, sizeof(aName));
 				m_Db.GetString(2, aDiscordId, sizeof(aDiscordId));
 				m_Db.GetString(3, aIp, sizeof(aIp));
-				Account = {aName, aDiscordId, aIp};
+				Account = {aName, aDiscordId, aIp, m_Db.GetInt(4) != 0};
 			}
 			return true;
 		}
 
-		bool ReadDiscord(const char *pId, std::string &Name)
+		bool ReadDiscord(const char *pId, std::string &Name, bool *pGhost = nullptr)
 		{
 			bool End;
-			if(!Prepare("SELECT name FROM " + m_Table + " WHERE discord_id=? LIMIT 2", {pId}) || !Step(End))
+			if(!Prepare("SELECT a.name, EXISTS(SELECT 1 FROM " + m_Table + "_ghost g WHERE g.name_key=a.name_key) FROM " +
+					   m_Table + " a WHERE a.discord_id=? LIMIT 2", {pId}) ||
+				!Step(End))
 				return false;
 			if(!End)
 			{
 				char aName[MAX_NAME_LENGTH];
 				m_Db.GetString(1, aName, sizeof(aName));
+				if(pGhost)
+					*pGhost = m_Db.GetInt(2) != 0;
 				if(!Step(End))
 					return false;
 				if(End)
@@ -231,6 +237,8 @@ struct CAccountStore::CInitRequest : ISqlData
 			return false;
 		if(!Request.m_Mysql && !Queries.Execute("CREATE INDEX IF NOT EXISTS " + Queries.m_Table + "_discord_id ON " + Queries.m_Table + " (discord_id)"))
 			return false;
+		if(!Queries.Execute("CREATE TABLE IF NOT EXISTS " + Queries.m_Table + "_ghost (name_key VARCHAR(15) PRIMARY KEY NOT NULL)" + pOptions))
+			return false;
 		if(!fs_is_file(Request.m_LegacyPath.c_str()))
 			return true;
 
@@ -272,7 +280,7 @@ struct CAccountStore::CLookupRequest : ISqlData
 		auto &Result = *static_cast<CLookup *>(pData->m_pResult.get());
 		CAccountQueries Queries(*pDb, pError, ErrorSize);
 		if(Request.m_ByDiscord)
-			return Queries.ReadDiscord(Request.m_Value.c_str(), Result.m_Name);
+			return Queries.ReadDiscord(Request.m_Value.c_str(), Result.m_Name, &Result.m_Account.m_Ghost);
 		return Queries.Read(Request.m_Value.c_str(), Result.m_Account);
 	}
 };
@@ -289,7 +297,7 @@ struct CAccountStore::CWriteRequest : ISqlData
 	{
 		const auto &Request = *static_cast<const CWriteRequest *>(pData);
 		auto &Result = *static_cast<CWriteResult *>(pData->m_pResult.get());
-		const auto &Account = Result.m_Account;
+		auto &Account = Result.m_Account;
 		CAccountQueries Queries(*pDb, pError, ErrorSize);
 		int Updated;
 		if(Result.m_Register)
@@ -309,16 +317,12 @@ struct CAccountStore::CWriteRequest : ISqlData
 		if(!Queries.Update("UPDATE " + Queries.m_Table + " SET ip=? WHERE name_key=? AND name=? AND discord_id=?",
 			   {Account.m_Ip.c_str(), Key.c_str(), Account.m_Name.c_str(), Account.m_DiscordId.c_str()}, Updated))
 			return false;
-		Result.m_Matched = Updated == 1;
-		if(!Result.m_Matched)
-		{
-			// MySQL can report zero when the address already matches.
-			CAccount Current;
-			if(!Queries.Read(Account.m_Name.c_str(), Current))
-				return false;
-			Result.m_Matched = Current.m_Name == Account.m_Name &&
-					   Current.m_DiscordId == Account.m_DiscordId && Current.m_Ip == Account.m_Ip;
-		}
+		// Read back the flag even if MySQL reports no change to the address.
+		CAccount Current;
+		if(!Queries.Read(Account.m_Name.c_str(), Current))
+			return false;
+		Result.m_Matched = Current.m_Name == Account.m_Name && Current.m_DiscordId == Account.m_DiscordId && Current.m_Ip == Account.m_Ip;
+		Account.m_Ghost = Current.m_Ghost;
 		if(Result.m_Matched && Request.m_CheckDiscordLink)
 		{
 			std::string Name;
@@ -327,6 +331,47 @@ struct CAccountStore::CWriteRequest : ISqlData
 		return true;
 	}
 };
+
+struct CAccountStore::CGhostRequest : ISqlData
+{
+	explicit CGhostRequest(const std::shared_ptr<CWriteResult> &pResult) :
+		ISqlData(pResult)
+	{
+	}
+
+	static bool Run(IDbConnection *pDb, const ISqlData *pData, char *pError, int ErrorSize)
+	{
+		auto &Result = static_cast<CWriteResult &>(*pData->m_pResult);
+		CAccountQueries Queries(*pDb, pError, ErrorSize);
+		const bool Enabled = Result.m_Account.m_Ghost;
+		CAccount Account;
+		if(!Queries.Read(Result.m_Account.m_Name.c_str(), Account))
+			return false;
+		if(Account.m_Name.empty())
+			return true;
+
+		const std::string Key = NameKey(Account.m_Name);
+		int Updated;
+		const std::string Table = Queries.m_Table + "_ghost";
+		const std::string Sql = Enabled ? std::string(pDb->InsertIgnore()) + " INTO " + Table + " (name_key) VALUES (?)" :
+						  "DELETE FROM " + Table + " WHERE name_key=?";
+		if(!Queries.Update(Sql, {Key.c_str()}, Updated))
+			return false;
+		Result.m_Matched = true;
+		Account.m_Ghost = Enabled;
+		Result.m_Account = std::move(Account);
+		return true;
+	}
+};
+
+std::shared_ptr<CAccountStore::CWriteResult> CAccountStore::WriteGhost(const char *pName, bool Enabled)
+{
+	auto pResult = std::make_shared<CWriteResult>();
+	pResult->m_Account.m_Name = pName;
+	pResult->m_Account.m_Ghost = Enabled;
+	m_Server.DbPool()->ExecutePrimary(CGhostRequest::Run, std::make_unique<CGhostRequest>(pResult), "set ghost");
+	return pResult;
+}
 
 CAccountStore::CAccountStore(CServer &Server) :
 	m_Server(Server)

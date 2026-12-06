@@ -16,6 +16,7 @@ public:
 		std::string m_Name;
 		std::string m_DiscordId;
 		std::string m_Ip;
+		bool m_Ghost = false;
 	};
 
 	struct CWriteResult : ISqlResult
@@ -40,11 +41,13 @@ public:
 	std::shared_ptr<CLookup> LookupDiscord(const std::string &DiscordId);
 	bool ReadAccountNow(const std::string &Name, CAccount &Account);
 	std::shared_ptr<CWriteResult> WriteAccount(CAccount Account, bool Register, bool CheckDiscordLink);
+	std::shared_ptr<CWriteResult> WriteGhost(const char *pName, bool Enabled);
 
 private:
 	struct CInitRequest;
 	struct CLookupRequest;
 	struct CWriteRequest;
+	struct CGhostRequest;
 
 	CServer &m_Server;
 	std::string m_LegacyPath;
